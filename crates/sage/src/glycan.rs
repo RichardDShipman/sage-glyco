@@ -13,6 +13,7 @@ pub const HEXNAC_MASS: f64 = 203.079373;   // N-acetylhexosamine (GlcNAc, GalNAc
 pub const DHEX_MASS: f64 = 146.057909;     // Deoxyhexose (Fucose)
 pub const NEUAC_MASS: f64 = 291.095417;    // N-acetylneuraminic acid (Sialic acid)
 pub const NEUGC_MASS: f64 = 307.090331;    // N-glycolylneuraminic acid
+pub const XYL_MASS: f64 = 132.042259;      // Xylose (Pentose, C5H8O4)
 pub const PHO_MASS: f64 = 79.966331;       // Phosphate
 pub const SULF_MASS: f64 = 79.956815;      // Sulfate
 
@@ -211,6 +212,8 @@ pub struct GlycanComposition {
     pub dhex: u8,
     pub neuac: u8,
     pub neugc: u8,
+    #[serde(default)]
+    pub xyl: u8,
     pub pho: u8,
     pub sulf: u8,
 }
@@ -224,6 +227,7 @@ impl GlycanComposition {
             dhex,
             neuac,
             neugc: 0,
+            xyl: 0,
             pho: 0,
             sulf: 0,
         }
@@ -236,6 +240,7 @@ impl GlycanComposition {
             + (self.dhex as f64) * DHEX_MASS
             + (self.neuac as f64) * NEUAC_MASS
             + (self.neugc as f64) * NEUGC_MASS
+            + (self.xyl as f64) * XYL_MASS
             + (self.pho as f64) * PHO_MASS
             + (self.sulf as f64) * SULF_MASS
     }
@@ -455,7 +460,8 @@ impl GlycanComposition {
                             "Fuc" | "dHex" | "F" => comp.dhex = cnt,
                             "NeuAc" | "Neu5Ac" | "S" | "A" => comp.neuac = cnt,
                             "NeuGc" | "G" => comp.neugc = cnt,
-                            _ => {}
+                            "Xyl" | "X" | "Pent" => comp.xyl = cnt,
+                            _ => return None,
                         }
                     }
                 }
@@ -497,6 +503,7 @@ impl GlycanComposition {
             'F' => self.dhex = count,
             'S' | 'A' => self.neuac = count,
             'G' => self.neugc = count,
+            'X' => self.xyl = count,
             _ => {}
         }
     }
@@ -762,6 +769,21 @@ pub struct IndexedGlycoPeptide {
 }
 
 /// Complete Intact Glycopeptide Peptide-Spectrum Match (PSM) record produced by the Rust engine.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlycanRole {
+    Target,
+    Entrapment,
+}
+
+impl Default for GlycanRole {
+    fn default() -> Self {
+        Self::Target
+    }
+}
+
+pub const HUMAN_SERUM_HGI_TSV: &str = include_str!("../data/human_serum_hgi_glycans.tsv");
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GlycanPSMRecord {
     pub scan: String,
@@ -786,6 +808,7 @@ pub struct GlycanPSMRecord {
     pub decoy_glycan_score: f64,
     pub frag_score: f64,
     pub score: f64,
+    pub delta_score: f64,
     pub discriminant_score: f64,
     pub dissociation_mode: String,
     pub fucosylation_isomer: String,
@@ -796,6 +819,7 @@ pub struct GlycanPSMRecord {
     pub localization_level: String,
     pub ms1_intensity: f64,
     pub is_decoy: bool,
+    pub glycan_role: String,
     pub q_value: f64,
     pub glycan_q_value: f64,
 }
@@ -812,6 +836,9 @@ impl GlycanComposition {
         }
         if self.neugc > 0 {
             s.push_str(&format!("NeuGc({})", self.neugc));
+        }
+        if self.xyl > 0 {
+            s.push_str(&format!("Xyl({})", self.xyl));
         }
         if self.pho > 0 {
             s.push_str(&format!("Pho({})", self.pho));
@@ -847,7 +874,7 @@ impl GlycanComposition {
 /// Y-ion screening, and multi-dissociation / timsTOF-PASEF 4D scoring across Rayon worker threads.
 pub struct RustGlycoSearchEngine {
     pub params: GlycanSearchParameters,
-    pub glycans: Vec<(GlycanComposition, f64, String, &'static str)>,
+    pub glycans: Vec<(GlycanComposition, f64, String, &'static str, GlycanRole)>,
     pub peptides: Vec<IndexedGlycoPeptide>,
 }
 
@@ -912,7 +939,7 @@ impl RustGlycoSearchEngine {
         let bytes = seq.as_bytes();
         if mode != GlycanMode::OLinked && bytes.len() >= 3 {
             for i in 0..(bytes.len() - 2) {
-                if bytes[i] == b'N' && bytes[i + 1] != b'P' && (bytes[i + 2] == b'S' || bytes[i + 2] == b'T') {
+                if bytes[i] == b'N' && bytes[i + 1] != b'P' && (bytes[i + 2] == b'S' || bytes[i + 2] == b'T' || bytes[i + 2] == b'C') {
                     return i;
                 }
             }
@@ -925,49 +952,135 @@ impl RustGlycoSearchEngine {
         0
     }
 
-    /// Generate the target glycan composition library sorted by monoisotopic mass.
-    pub fn generate_glycan_library(
-        params: &GlycanSearchParameters,
-    ) -> Vec<(GlycanComposition, f64, String, &'static str)> {
+    /// Parse a user-provided or embedded glycan library TSV (2-column Byonic/FragPipe or 8-column provenance).
+    pub fn parse_glycan_library_tsv(
+        tsv: &str,
+        mode: GlycanMode,
+        include_entrapment: bool,
+    ) -> Result<Vec<(GlycanComposition, f64, String, &'static str, GlycanRole)>, String> {
+        let mut seen = std::collections::HashSet::new();
         let mut list = Vec::new();
-        let db_name = params.library.to_ascii_lowercase();
+        for (line_idx, raw_line) in tsv.lines().enumerate() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with('%') {
+                continue;
+            }
+            let low_line = line.to_ascii_lowercase();
+            if line_idx == 0 && (low_line.starts_with("composition") || low_line.starts_with("glycan")) {
+                continue;
+            }
+            let cols: Vec<&str> = raw_line.split('\t').collect();
+            let comp_str = cols.first().map(|s| s.split('%').next().unwrap_or("").trim()).unwrap_or("");
+            if comp_str.is_empty() {
+                continue;
+            }
+            let comp = GlycanComposition::parse_shorthand(comp_str).ok_or_else(|| {
+                format!("Invalid or unknown monosaccharide in glycan library line {}: '{}'", line_idx + 1, comp_str)
+            })?;
+            if !seen.insert(comp) {
+                return Err(format!("Duplicate glycan composition in library line {}: '{}'", line_idx + 1, comp_str));
+            }
+            let linkage = cols.get(3).map(|s| s.trim().to_ascii_lowercase()).unwrap_or_else(|| "both".to_string());
+            let linkage_ok = match mode {
+                GlycanMode::NLinked => linkage.is_empty() || linkage == "n" || linkage == "n_linked" || linkage == "both",
+                GlycanMode::OLinked => linkage.is_empty() || linkage == "o" || linkage == "o_linked" || linkage == "both",
+                GlycanMode::Both => true,
+            };
+            if !linkage_ok {
+                continue;
+            }
+            let role_str = cols.get(4).map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+            let col1_decoy = cols.len() <= 3
+                && cols
+                    .get(1)
+                    .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "decoy" | "entrapment"))
+                    .unwrap_or(false);
+            let role = if role_str == "entrapment"
+                || col1_decoy
+                || (comp.neugc > 0 && role_str.is_empty() && cols.get(6).map(|s| s.contains("Homo sapiens")).unwrap_or(false))
+            {
+                GlycanRole::Entrapment
+            } else {
+                GlycanRole::Target
+            };
+            if role == GlycanRole::Entrapment && !include_entrapment {
+                continue;
+            }
+            let mass = comp.monoisotopic_mass();
+            list.push((comp, mass, comp.to_verbose_string(), comp.classify_class(), role));
+        }
+        if list.is_empty() {
+            return Err("Glycan library is empty after mode/role filtering".to_string());
+        }
+        list.sort_by(|a, b| a.1.total_cmp(&b.1));
+        Ok(list)
+    }
 
-        if db_name.contains("high_mannose") || db_name.contains("yeast") {
+    /// Generate the target+entrapment glycan composition library sorted by monoisotopic mass, failing loud on unknown presets.
+    pub fn generate_glycan_library_strict(
+        params: &GlycanSearchParameters,
+    ) -> Result<Vec<(GlycanComposition, f64, String, &'static str, GlycanRole)>, String> {
+        let mut list = Vec::new();
+        let raw_name = params.library.trim();
+        let db_name = raw_name.to_ascii_lowercase();
+
+        if std::path::Path::new(raw_name).is_file() {
+            let txt = std::fs::read_to_string(raw_name)
+                .map_err(|e| format!("Failed to read glycan library '{}': {}", raw_name, e))?;
+            return Self::parse_glycan_library_tsv(&txt, params.mode, true);
+        }
+
+        if db_name == "human_serum" || db_name == "human_serum_hgi" || db_name == "human" {
+            return Self::parse_glycan_library_tsv(HUMAN_SERUM_HGI_TSV, params.mode, true);
+        } else if db_name == "high_mannose" || db_name == "yeast" || db_name == "fungal" {
             for hex in 3..=15 {
                 let comp = GlycanComposition::new(hex, 2, 0, 0);
-                let mass = comp.monoisotopic_mass();
-                list.push((comp, mass, comp.to_verbose_string(), comp.classify_class()));
+                list.push((comp, comp.monoisotopic_mass(), comp.to_verbose_string(), comp.classify_class(), GlycanRole::Target));
             }
-        } else {
+            if db_name == "fungal" && (params.mode == GlycanMode::OLinked || params.mode == GlycanMode::Both) {
+                for hex in 1..=7 {
+                    let comp = GlycanComposition::new(hex, 0, 0, 0);
+                    list.push((comp, comp.monoisotopic_mass(), comp.to_verbose_string(), comp.classify_class(), GlycanRole::Target));
+                }
+            }
+        } else if db_name == "combinatorial_grid" || db_name == "mammalian_standard" || db_name == "plant" {
+            let max_xyl = if db_name == "plant" { 1 } else { 0 };
             if params.mode == GlycanMode::NLinked || params.mode == GlycanMode::Both {
                 for hex in 3..=12 {
                     for hexnac in 2..=8 {
                         for dhex in 0..=4 {
                             for neuac in 0..=4 {
                                 for neugc in 0..=2 {
-                                    if neuac > 0 && neugc > 0 {
-                                        continue;
-                                    }
-                                    if hexnac == 2 && (dhex > 1 || neuac > 0 || neugc > 0) {
-                                        continue;
-                                    }
-                                    let comp = GlycanComposition {
-                                        hex,
-                                        hexnac,
-                                        dhex,
-                                        neuac,
-                                        neugc,
-                                        pho: 0,
-                                        sulf: 0,
-                                    };
-                                    let mass = comp.monoisotopic_mass();
-                                    if mass <= 4200.0 {
-                                        list.push((
-                                            comp,
-                                            mass,
-                                            comp.to_verbose_string(),
-                                            comp.classify_class(),
-                                        ));
+                                    for xyl in 0..=max_xyl {
+                                        if neuac > 0 && neugc > 0 {
+                                            continue;
+                                        }
+                                        if db_name == "plant" && (neuac > 0 || neugc > 0) {
+                                            continue;
+                                        }
+                                        if hexnac == 2 && (dhex > 1 || neuac > 0 || neugc > 0 || xyl > 0) {
+                                            continue;
+                                        }
+                                        let comp = GlycanComposition {
+                                            hex,
+                                            hexnac,
+                                            dhex,
+                                            neuac,
+                                            neugc,
+                                            xyl,
+                                            pho: 0,
+                                            sulf: 0,
+                                        };
+                                        let mass = comp.monoisotopic_mass();
+                                        if mass <= 4200.0 {
+                                            list.push((
+                                                comp,
+                                                mass,
+                                                comp.to_verbose_string(),
+                                                comp.classify_class(),
+                                                GlycanRole::Target,
+                                            ));
+                                        }
                                     }
                                 }
                             }
@@ -983,20 +1096,20 @@ impl RustGlycoSearchEngine {
                         dhex: og.fuc as u8,
                         neuac: og.neuac as u8,
                         neugc: 0,
+                        xyl: 0,
                         pho: 0,
                         sulf: 0,
                     };
                     let mass = comp.monoisotopic_mass();
-                    list.push((comp, mass, comp.to_verbose_string(), comp.classify_class()));
+                    list.push((comp, mass, comp.to_verbose_string(), comp.classify_class(), GlycanRole::Target));
                 }
-                // FR-GS-18: Canonical 2-site O-glycan aggregate combinations for mucin di-glycosylated peptides
                 let di_o_pairs = [
-                    (0, 2, 0, 0), // 2x Tn
-                    (1, 2, 0, 0), // Tn + Core-1
-                    (2, 2, 0, 0), // 2x Core-1
-                    (0, 2, 0, 1), // Tn + Sialyl-Tn
-                    (2, 2, 0, 1), // Core-1 + Sialyl-Core-1
-                    (2, 2, 0, 2), // 2x Sialyl-Core-1
+                    (0, 2, 0, 0),
+                    (1, 2, 0, 0),
+                    (2, 2, 0, 0),
+                    (0, 2, 0, 1),
+                    (2, 2, 0, 1),
+                    (2, 2, 0, 2),
                 ];
                 for &(hex, hexnac, dhex, neuac) in &di_o_pairs {
                     let comp = GlycanComposition {
@@ -1005,18 +1118,31 @@ impl RustGlycoSearchEngine {
                         dhex,
                         neuac,
                         neugc: 0,
+                        xyl: 0,
                         pho: 0,
                         sulf: 0,
                     };
                     let mass = comp.monoisotopic_mass();
-                    list.push((comp, mass, comp.to_verbose_string(), comp.classify_class()));
+                    list.push((comp, mass, comp.to_verbose_string(), comp.classify_class(), GlycanRole::Target));
                 }
             }
+        } else {
+            return Err(format!(
+                "Unknown glycan library '{}'. Valid presets: human_serum, human, high_mannose, yeast, plant, fungal, combinatorial_grid, mammalian_standard, or a TSV file path.",
+                raw_name
+            ));
         }
 
         list.sort_by(|a, b| a.1.total_cmp(&b.1));
         list.dedup_by(|a, b| a.2 == b.2);
-        list
+        Ok(list)
+    }
+
+    /// Generate the target glycan composition library sorted by monoisotopic mass.
+    pub fn generate_glycan_library(
+        params: &GlycanSearchParameters,
+    ) -> Vec<(GlycanComposition, f64, String, &'static str, GlycanRole)> {
+        Self::generate_glycan_library_strict(params).unwrap_or_else(|e| panic!("Glycan library error: {}", e))
     }
 
     #[inline]
@@ -1592,6 +1718,16 @@ impl RustGlycoSearchEngine {
         let c13_delta = 1.003355;
 
         let mut best_psm: Option<GlycanPSMRecord> = None;
+        let mut best_raw_score: f64 = 0.0;
+        let mut second_best_score: f64 = 0.0;
+
+        // Deterministic per-scan FNV-1a hash for Zeng et al. (2016) decoy glycan Y-ladder shift +[1.0, 30.0) Da
+        let mut scan_hash: u64 = 0xcbf29ce484222325;
+        for b in spec.id.bytes() {
+            scan_hash ^= b as u64;
+            scan_hash = scan_hash.wrapping_mul(0x100000001b3);
+        }
+        let decoy_shift_da = 1.0 + ((scan_hash % 29000) as f64) / 1000.0;
 
         for &charge in candidate_charges {
             let neutral_mass = (prec_mz - crate::mass::PROTON as f64) * (charge as f64);
@@ -1603,7 +1739,7 @@ impl RustGlycoSearchEngine {
 
             let y_charges: &[u8] = if charge >= 3 { &[1, 2, 3] } else { &[1, 2] };
 
-            for (glycan, glycan_mass, glycan_str, glycan_class) in &self.glycans {
+            for (glycan, glycan_mass, glycan_str, glycan_class, glycan_role) in &self.glycans {
                 let target_pep_mass = neutral_mass - *glycan_mass;
                 if target_pep_mass < 500.0 {
                     // Since glycans are sorted by mass ascending, all subsequent glycans are heavier
@@ -1811,12 +1947,16 @@ impl RustGlycoSearchEngine {
                             continue;
                         }
 
-                        let replace = match &best_psm {
-                            None => true,
-                            Some(prev) => total_score > prev.score,
-                        };
+                        let replace = best_psm.is_none() || total_score > best_raw_score;
+                        if !replace && total_score > second_best_score {
+                            second_best_score = total_score;
+                        }
 
                         if replace {
+                            if best_psm.is_some() && best_raw_score > second_best_score {
+                                second_best_score = best_raw_score;
+                            }
+                            best_raw_score = total_score;
                             let isomer = if glycan.dhex > 0 {
                                 match assign_fucosylation_isomer(y1_int, y1_fuc_int, ox512_int as f32) {
                                     FucosylationIsomer::PureCore => "CoreFucose",
@@ -1844,9 +1984,9 @@ impl RustGlycoSearchEngine {
                             let (oxonium_isomer_ratio, hexnac_isomer_lbl) =
                                 Self::compute_oxonium_isomer_ratio(&peaks, frag_ppm);
 
-                            // FR-GS-23: Paired mass-shifted decoy glycan Y-ladder score for independent glycan FDR
+                            // FR-GS-23: Per-scan randomized mass-shifted decoy glycan Y-ladder score (Zeng et al. 2016)
                             let mut decoy_glycan_score = (ox_count as f64) * 2.5;
-                            let decoy_y_frags = glycan.theoretical_y_ions(pep.mass + 11.03632, charge);
+                            let decoy_y_frags = glycan.theoretical_y_ions(pep.mass + decoy_shift_da, charge);
                             for frag in &decoy_y_frags {
                                 let inten = Self::max_intensity_in_ppm_window(&peaks, frag.mz, frag_ppm);
                                 if inten > 0.0 {
@@ -1873,6 +2013,11 @@ impl RustGlycoSearchEngine {
                                 proteins: pep.proteins.clone(),
                                 glycan_composition: glycan_str.clone(),
                                 glycan_class: (*glycan_class).to_string(),
+                                glycan_role: match glycan_role {
+                                    GlycanRole::Target => "target",
+                                    GlycanRole::Entrapment => "entrapment",
+                                }
+                                .to_string(),
                                 glycan_mass: (*glycan_mass * 1e4).round() / 1e4,
                                 pep_mass: (pep.mass * 1e4).round() / 1e4,
                                 delta_mass_da: (delta_da * 1e5).round() / 1e5,
@@ -1883,6 +2028,7 @@ impl RustGlycoSearchEngine {
                                 decoy_glycan_score: (decoy_glycan_score * 100.0).round() / 100.0,
                                 frag_score: (frag_score * 100.0).round() / 100.0,
                                 score: (total_score * 100.0).round() / 100.0,
+                                delta_score: 0.0,
                                 discriminant_score: (total_score * 100.0).round() / 100.0,
                                 dissociation_mode: format!("{:?}", active_mode).to_lowercase(),
                                 fucosylation_isomer: isomer.to_string(),
@@ -1902,6 +2048,11 @@ impl RustGlycoSearchEngine {
             }
         }
 
+        if let Some(ref mut psm) = best_psm {
+            let ds = (best_raw_score - second_best_score).max(0.0);
+            psm.delta_score = (ds * 100.0).round() / 100.0;
+        }
+
         (is_oxonium_positive, best_psm)
     }
 
@@ -1916,81 +2067,83 @@ impl RustGlycoSearchEngine {
         let n_t = psms.iter().filter(|p| !p.is_decoy).count();
         let n_d = psms.iter().filter(|p| p.is_decoy).count();
         if n_t >= 10 && n_d >= 5 {
-            let raw_feat = |p: &GlycanPSMRecord| -> [f64; 4] {
+            let raw_feat = |p: &GlycanPSMRecord| -> [f64; 5] {
                 [
                     p.score,
                     p.peptide_score,
                     p.glycan_score,
                     (-0.5 * (p.ppm_error / 4.0).powi(2)).exp(),
+                    p.delta_score,
                 ]
             };
             let n_all = psms.len() as f64;
-            let mut g_sum = [0.0_f64; 4];
+            let mut g_sum = [0.0_f64; 5];
             for p in psms.iter() {
                 let r = raw_feat(p);
-                for i in 0..4 {
+                for i in 0..5 {
                     g_sum[i] += r[i];
                 }
             }
-            let mut g_mean = [0.0_f64; 4];
-            for i in 0..4 {
+            let mut g_mean = [0.0_f64; 5];
+            for i in 0..5 {
                 g_mean[i] = g_sum[i] / n_all;
             }
-            let mut g_var = [0.0_f64; 4];
+            let mut g_var = [0.0_f64; 5];
             for p in psms.iter() {
                 let r = raw_feat(p);
-                for i in 0..4 {
+                for i in 0..5 {
                     let d = r[i] - g_mean[i];
                     g_var[i] += d * d;
                 }
             }
-            let mut g_std = [1.0_f64; 4];
-            for i in 0..4 {
+            let mut g_std = [1.0_f64; 5];
+            for i in 0..5 {
                 g_std[i] = ((g_var[i] / n_all) + 1e-6).sqrt();
             }
-            let feat = |p: &GlycanPSMRecord| -> [f64; 4] {
+            let feat = |p: &GlycanPSMRecord| -> [f64; 5] {
                 let r = raw_feat(p);
                 [
                     (r[0] - g_mean[0]) / g_std[0],
                     (r[1] - g_mean[1]) / g_std[1],
                     (r[2] - g_mean[2]) / g_std[2],
                     (r[3] - g_mean[3]) / g_std[3],
+                    (r[4] - g_mean[4]) / g_std[4],
                 ]
             };
-            let mut sum_t = [0.0_f64; 4];
-            let mut sum_d = [0.0_f64; 4];
+            let mut sum_t = [0.0_f64; 5];
+            let mut sum_d = [0.0_f64; 5];
             for p in psms.iter() {
                 let f = feat(p);
                 let acc = if p.is_decoy { &mut sum_d } else { &mut sum_t };
-                for i in 0..4 {
+                for i in 0..5 {
                     acc[i] += f[i];
                 }
             }
-            let mut mu_t = [0.0_f64; 4];
-            let mut mu_d = [0.0_f64; 4];
-            for i in 0..4 {
+            let mut mu_t = [0.0_f64; 5];
+            let mut mu_d = [0.0_f64; 5];
+            for i in 0..5 {
                 mu_t[i] = sum_t[i] / (n_t as f64);
                 mu_d[i] = sum_d[i] / (n_d as f64);
             }
-            let mut var_t = [0.0_f64; 4];
-            let mut var_d = [0.0_f64; 4];
+            let mut var_t = [0.0_f64; 5];
+            let mut var_d = [0.0_f64; 5];
             for p in psms.iter() {
                 let f = feat(p);
                 if p.is_decoy {
-                    for i in 0..4 {
+                    for i in 0..5 {
                         let d = f[i] - mu_d[i];
                         var_d[i] += d * d;
                     }
                 } else {
-                    for i in 0..4 {
+                    for i in 0..5 {
                         let d = f[i] - mu_t[i];
                         var_t[i] += d * d;
                     }
                 }
             }
-            let mut w = [0.0_f64; 4];
+            let mut w = [0.0_f64; 5];
             let mut norm2 = 0.0_f64;
-            for i in 0..4 {
+            for i in 0..5 {
                 let vt = var_t[i] / (n_t as f64);
                 let vd = var_d[i] / (n_d as f64);
                 // L2 ridge regularization (+ 1.0) prevents noise-feature blowup
@@ -2000,12 +2153,12 @@ impl RustGlycoSearchEngine {
             }
             let norm = norm2.sqrt();
             if norm > 1e-9 {
-                for i in 0..4 {
+                for i in 0..5 {
                     w[i] /= norm;
                 }
                 for p in psms.iter_mut() {
                     let f = feat(p);
-                    let lda_z: f64 = (0..4).map(|i| w[i] * f[i]).sum();
+                    let lda_z: f64 = (0..5).map(|i| w[i] * f[i]).sum();
                     let ds = 0.75 * f[0] + 0.25 * lda_z;
                     p.discriminant_score = (ds * 100.0).round() / 100.0;
                 }
@@ -2425,6 +2578,7 @@ mod tests {
                 proteins: "P06681".into(),
                 glycan_composition: "Hex(7)HexNAc(2)".into(),
                 glycan_class: "High-Mannose".into(),
+                glycan_role: "target".into(),
                 glycan_mass: 1540.5,
                 pep_mass: 1453.8,
                 delta_mass_da: 0.002,
@@ -2435,6 +2589,7 @@ mod tests {
                 decoy_glycan_score: 80.0,
                 frag_score: 900.0,
                 score: 900.0,
+                delta_score: 50.0,
                 discriminant_score: 0.0,
                 dissociation_mode: "scehcd".into(),
                 fucosylation_isomer: "NonFucosylated".into(),
@@ -2463,6 +2618,7 @@ mod tests {
                 proteins: "rev_P00000".into(),
                 glycan_composition: "Hex(7)HexNAc(2)".into(),
                 glycan_class: "High-Mannose".into(),
+                glycan_role: "target".into(),
                 glycan_mass: 1540.5,
                 pep_mass: 1453.8,
                 delta_mass_da: 0.02,
@@ -2473,6 +2629,7 @@ mod tests {
                 decoy_glycan_score: 80.0,
                 frag_score: 160.0,
                 score: 160.0,
+                delta_score: 5.0,
                 discriminant_score: 0.0,
                 dissociation_mode: "scehcd".into(),
                 fucosylation_isomer: "NonFucosylated".into(),
@@ -2517,7 +2674,7 @@ mod tests {
 
         let engine = RustGlycoSearchEngine {
             params,
-            glycans: vec![(glycan, glycan_mass, "Hex(5)HexNAc(2)".to_string(), "High-Mannose")],
+            glycans: vec![(glycan, glycan_mass, "Hex(5)HexNAc(2)".to_string(), "High-Mannose", GlycanRole::Target)],
             peptides: vec![IndexedGlycoPeptide {
                 mass: pep_mass,
                 sequence: pep_seq.to_string(),
@@ -2568,5 +2725,82 @@ mod tests {
         let psm = psm_opt.expect("expected target glycopeptide PSM");
         assert_eq!(psm.peptide, "AANASK");
         assert!(!psm.is_decoy);
+        assert_eq!(psm.glycan_role, "target");
+    }
+
+    #[test]
+    fn test_parse_fragpipe_two_col_tsv() {
+        let tsv = "Glycan\tIs_Decoy\nHexNAc(2)Hex(5)\t0\nHexNAc(4)Hex(5)Fuc(1)NeuAc(2)\t0\nHexNAc(4)Hex(5)NeuGc(1)\t1\n";
+        let lib =
+            RustGlycoSearchEngine::parse_glycan_library_tsv(tsv, GlycanMode::NLinked, true)
+                .unwrap();
+        assert_eq!(lib.len(), 3);
+        let target_count = lib.iter().filter(|e| e.4 == GlycanRole::Target).count();
+        let entrapment_count = lib.iter().filter(|e| e.4 == GlycanRole::Entrapment).count();
+        assert_eq!(target_count, 2);
+        assert_eq!(entrapment_count, 1);
+    }
+
+    #[test]
+    fn test_human_serum_hgi_preset_counts() {
+        let mut params = GlycanSearchParameters {
+            library: "human_serum".to_string(),
+            mode: GlycanMode::NLinked,
+            ..Default::default()
+        };
+        let lib_n = RustGlycoSearchEngine::generate_glycan_library_strict(&params).unwrap();
+        assert_eq!(lib_n.len(), 287);
+
+        params.mode = GlycanMode::OLinked;
+        let lib_o = RustGlycoSearchEngine::generate_glycan_library_strict(&params).unwrap();
+        assert_eq!(lib_o.len(), 78);
+
+        params.mode = GlycanMode::Both;
+        let lib_both = RustGlycoSearchEngine::generate_glycan_library_strict(&params).unwrap();
+        assert_eq!(lib_both.len(), 344);
+        let entrapment_both = lib_both
+            .iter()
+            .filter(|e| e.4 == GlycanRole::Entrapment)
+            .count();
+        assert_eq!(entrapment_both, 96);
+    }
+
+    #[test]
+    fn test_glycan_library_tsv_errors_on_duplicate_and_unknown() {
+        let dup_tsv = "HexNAc(2)Hex(5)\nHex(5)HexNAc(2)\n";
+        assert!(
+            RustGlycoSearchEngine::parse_glycan_library_tsv(dup_tsv, GlycanMode::NLinked, true)
+                .is_err()
+        );
+        let unk_tsv = "HexNAc(2)Foo(1)\n";
+        assert!(
+            RustGlycoSearchEngine::parse_glycan_library_tsv(unk_tsv, GlycanMode::NLinked, true)
+                .is_err()
+        );
+        let bad_params = GlycanSearchParameters {
+            library: "nonexistent_preset_name".to_string(),
+            mode: GlycanMode::NLinked,
+            ..Default::default()
+        };
+        assert!(RustGlycoSearchEngine::generate_glycan_library_strict(&bad_params).is_err());
+    }
+
+    #[test]
+    fn test_plant_xylose_composition_and_mass() {
+        let comp = GlycanComposition::parse_shorthand("Hex(3)HexNAc(2)Fuc(1)Xyl(1)").unwrap();
+        assert_eq!(comp.xyl, 1);
+        assert_eq!(comp.dhex, 1);
+        let expected_mass =
+            3.0 * HEX_MASS + 2.0 * HEXNAC_MASS + 1.0 * DHEX_MASS + 1.0 * XYL_MASS;
+        assert!((comp.monoisotopic_mass() - expected_mass).abs() < 1e-6);
+
+        let plant_params = GlycanSearchParameters {
+            library: "plant".to_string(),
+            mode: GlycanMode::NLinked,
+            ..Default::default()
+        };
+        let plant_lib =
+            RustGlycoSearchEngine::generate_glycan_library_strict(&plant_params).unwrap();
+        assert!(plant_lib.iter().any(|e| e.0.xyl > 0));
     }
 }

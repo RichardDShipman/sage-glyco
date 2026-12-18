@@ -2002,6 +2002,12 @@ impl Runner {
         let sage_tsv_path = self.write_features(&[], &filenames)?;
         self.parameters.output_paths.push(sage_tsv_path);
 
+        let glycan_target_count = glyco_engine
+            .glycans
+            .iter()
+            .filter(|g| g.4 == sage_core::glycan::GlycanRole::Target)
+            .count();
+        let glycan_entrapment_count = glyco_engine.glycans.len() - glycan_target_count;
         let run_time_sec = self.start.elapsed().as_secs_f64();
         let meta_path = self.write_glyco_run_metadata(
             &target_psms,
@@ -2009,6 +2015,8 @@ impl Runner {
             total_ms2_scans,
             oxonium_positive_scans,
             glyco_engine.glycans.len(),
+            glycan_target_count,
+            glycan_entrapment_count,
             glyco_engine.peptides.len(),
             run_time_sec,
             &tsv_sha256,
@@ -2055,6 +2063,7 @@ impl Runner {
             "proteins",
             "glycan_composition",
             "glycan_class",
+            "glycan_role",
             "glycan_mass",
             "pep_mass",
             "delta_mass_da",
@@ -2064,6 +2073,7 @@ impl Runner {
             "glycan_score",
             "frag_score",
             "score",
+            "delta_score",
             "discriminant_score",
             "dissociation_mode",
             "fucosylation_isomer",
@@ -2092,6 +2102,7 @@ impl Runner {
             rec.push_field(p.proteins.as_bytes());
             rec.push_field(p.glycan_composition.as_bytes());
             rec.push_field(p.glycan_class.as_bytes());
+            rec.push_field(p.glycan_role.as_bytes());
             rec.push_field(format!("{:.4}", p.glycan_mass).as_bytes());
             rec.push_field(format!("{:.4}", p.pep_mass).as_bytes());
             rec.push_field(format!("{:.5}", p.delta_mass_da).as_bytes());
@@ -2101,6 +2112,7 @@ impl Runner {
             rec.push_field(format!("{:.2}", p.glycan_score).as_bytes());
             rec.push_field(format!("{:.2}", p.frag_score).as_bytes());
             rec.push_field(format!("{:.2}", p.score).as_bytes());
+            rec.push_field(format!("{:.2}", p.delta_score).as_bytes());
             rec.push_field(format!("{:.2}", p.discriminant_score).as_bytes());
             rec.push_field(p.dissociation_mode.as_bytes());
             rec.push_field(p.fucosylation_isomer.as_bytes());
@@ -2155,6 +2167,8 @@ impl Runner {
         total_ms2_scans: usize,
         oxonium_positive_scans: usize,
         glycan_db_size: usize,
+        glycan_target_count: usize,
+        glycan_entrapment_count: usize,
         sequon_peptides: usize,
         elapsed_sec: f64,
         tsv_sha256: &str,
@@ -2197,6 +2211,13 @@ impl Runner {
             ccs_vals.iter().sum::<f64>() / (ccs_vals.len() as f64)
         };
 
+        let entrapment_hits = psms.iter().filter(|p| p.glycan_role == "entrapment").count();
+        let entrapment_rate_pct = if psms.is_empty() {
+            0.0
+        } else {
+            (entrapment_hits as f64 * 100.0) / (psms.len() as f64)
+        };
+
         let glycan_params = self.parameters.glycan.as_ref().unwrap();
         let meta = serde_json::json!({
             "engine": format!("Sage-Glyco v{} (Native Rust Binary)", env!("CARGO_PKG_VERSION")),
@@ -2206,8 +2227,13 @@ impl Runner {
             "fasta_path": self.parameters.database.fasta,
             "fragmentation_mode": format!("{:?}", glycan_params.fragmentation_mode).to_lowercase(),
             "glycan_mode": format!("{:?}", glycan_params.mode).to_lowercase(),
+            "glycan_library": glycan_params.library,
             "tolerance_1_k0": glycan_params.tolerance_1_k0,
             "glycan_db_size": glycan_db_size,
+            "glycan_target_count": glycan_target_count,
+            "glycan_entrapment_count": glycan_entrapment_count,
+            "entrapment_hits": entrapment_hits,
+            "entrapment_rate_pct": (entrapment_rate_pct * 1000.0).round() / 1000.0,
             "indexed_sequon_peptides": sequon_peptides,
             "total_ms2_scans": total_ms2_scans,
             "oxonium_positive_scans": oxonium_positive_scans,
