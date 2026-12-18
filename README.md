@@ -10,21 +10,21 @@
 
 ## Overview
 
-**Sage-Glyco** (`v0.1.0`) extends the open-source indexed fragment proteomics engine **Sage** to identify intact N- and O-linked glycopeptides across beam-type collisional, resonant, electron-based, and trapped ion mobility mass spectrometry platforms. Engineered using **Google Antigravity** (`Gemini 4 Hydrogen (Medium)`), Sage-Glyco pairs inverted fragment indexing with vectorized precursor mass-offset candidate lookup ($\vec{M}_{\text{target}} = M_{\text{neutral}} - \vec{M}_{\text{glycan}}$), 18-plex oxonium ion triage, and dissociation-specific scoring models.
+**Sage-Glyco** (`v0.1.4`) extends the open-source indexed fragment proteomics engine **Sage** to identify intact N- and O-linked glycopeptides across beam-type collisional, resonant, electron-based, and trapped ion mobility mass spectrometry platforms. Engineered using **Google Antigravity** (`Gemini 4 Hydrogen (Medium)`), Sage-Glyco pairs inverted fragment indexing with vectorized precursor mass-offset candidate lookup ($\vec{M}_{\text{target}} = M_{\text{neutral}} - \vec{M}_{\text{glycan}}$), 18-plex oxonium ion triage, context-aware target/entrapment glycan libraries, and dissociation-specific scoring models.
 
 ---
 
 ## Core Capabilities
 
-- **Intact N- and O-Linked Glycopeptide Search:** Supports `n_linked`, `o_linked`, and `both` search modes (`GlycanMode`) across a mammalian N-glycan composition library and mucin O-glycan library (Core 1–4, Tn, STn), with consensus sequon (`N-[!P]-[S|T]`) target/decoy symmetry.
-- **18-Plex Diagnostic Oxonium Ion Triage:** Filters MS2 spectra prior to candidate scoring using 18 diagnostic carbohydrate oxonium ions ($m/z$ 127.0500, 138.0550, 145.0495, 147.0652, 163.0601, 168.0655, 175.0243, 186.0761, 204.0867, 243.0264, 274.0921, 284.0435, 290.0870, 292.1027, 308.0976, 366.1395, 512.1974, 657.2349).
-- **Multi-Dissociation Fragmentation Models:**
-  - `hcd` / `sce_hcd`: Intact core $Y$-ion ladder ($Y_0, Y_1, Y_{1+\text{Fuc}}, Y_2, Y_3, Y_{\text{core}}, Y_{\text{core+Fuc}}$), oxonium ions, and $b/y$ peptide backbone fragments.
-  - `cid`: Resonant low-energy CID scoring sequential glycosidic neutral losses and trimannosyl $Y$-ladders.
-  - `etd` / `ai_etd` / `ethcd`: Radical $c$ and $z^\bullet$ peptide backbone ions retaining the intact glycan moiety for site localization, combined with supplemental HCD $Y_0/Y_1$ and oxonium ions.
+- **Intact N- and O-Linked Glycopeptide Search & Context-Aware Libraries:** Supports `n_linked`, `o_linked`, and `both` search modes (`GlycanMode`) with canonical `N-[!P]-[S|T|C]` target/decoy symmetry, embedded `human_serum` (`287` N / `78` O / `96` `NeuGc` entrapment decoys), `plant` (`Xyl`), `fungal`, `combinatorial_grid` presets, and fail-loud custom 2-column or 8-column TSV glycan libraries.
+- **18-Plex & Composition-Conditional Oxonium Gating:** Filters MS2 spectra prior to candidate scoring using 18 diagnostic carbohydrate oxonium ions ($m/z$ 127.0500–657.2349) and enforces sialic-acid oxonium consistency (`NeuAc` `292.103`/`274.092` vs. `NeuGc` `308.098`/`290.087`), reducing empirical `NeuGc` entrapment to `0.00%` on human serum/plasma benchmarks.
+- **Multi-Dissociation Fragmentation & Analyzer-Aware Tolerance:**
+  - `hcd` / `sce_hcd`: Intact core $Y$-ion ladder ($Y_0, Y_1, Y_{1+\text{Fuc}}, Y_2, Y_3, Y_{\text{core}}, Y_{\text{core+Fuc}}$), oxonium-supported $Y$-core acceptance, and $b/y$ peptide backbone fragments.
+  - `cid`: Honors absolute `Da` fragment tolerances (e.g., `±0.5 Da` ion-trap CID) with per-$100\text{ m/z}$ bin grass suppression, sequential glycosidic neutral losses, and trimannosyl $Y$-ladders.
+  - `etd` / `ai_etd` / `ethcd`: Bypasses $Y_0/Y_1$-only pre-screening in pure `etd` and credits glycan-retaining $c$ and $z^\bullet$ radical ions toward both peptide localization (`localization_prob`, `Level1`–`Level3`) and `glycan_score`.
   - `timstof_pasef`: 4D trapped ion mobility ($1/K_0$) precursor de-chimerization, Mason-Schamp $\text{N}_2$ collision cross section ($\Omega_{\text{N2}}$) calculation, and stepped collision energy scoring.
-  - `auto`: Per-spectrum modality dispatch from $1/K_0$ metadata and oxonium ion density.
-- **2D Target-Decoy FDR & LDA:** Standardized linear discriminant analysis combining peptide backbone, glycan Y-ion, and Gaussian precursor mass-accuracy features, with non-isobaric decoy Y-ion shifting (`+11.03632 Da`) and joint peptide/glycan 2D FDR gating (`q_value`, `glycan_q_value`).
+  - `auto`: Per-spectrum modality dispatch from $1/K_0$ metadata, fragment tolerance / low-mass cutoff, and oxonium ion density.
+- **2D Target-Decoy FDR & 5-Feature LDA:** Standardized linear discriminant analysis combining total score, peptide/glycan sub-scores, Gaussian precursor mass accuracy, and runner-up `delta_score` (with prior-anchored scoring for small runs), paired with per-scan randomized `+[1, 30) Da` decoy $Y$-ion shifting and joint peptide/glycan 2D FDR gating (`q_value`, `glycan_q_value`).
 
 ---
 
@@ -86,11 +86,11 @@ sage-glyco config.json sample_timstof.d --glycan --fragmentation timstof_pasef -
 
 ## Output Schema (`results.sage_glyco.tsv`)
 
-`sage-glyco` writes `results.sage_glyco.tsv` (tab-delimited, 32 columns) alongside `glycan_composition_summary.csv` and `run_metadata.json`:
+`sage-glyco` writes `results.sage_glyco.tsv` (tab-delimited, 34 columns) alongside `glycan_composition_summary.csv` and `run_metadata.json`:
 
 - **Spectrum & Precursor:** `scan`, `file`, `rt_min`, `precursor_mz`, `charge`, `neutral_mass`, `inverse_k0`, `ccs_angstrom2`
-- **Peptide & Glycan:** `peptide`, `proteins`, `glycan_composition`, `glycan_class`, `glycan_mass`, `pep_mass`, `delta_mass_da`, `ppm_error`
-- **Scoring & Localization:** `oxonium_count`, `peptide_score`, `glycan_score`, `frag_score`, `score`, `discriminant_score`, `dissociation_mode`, `fucosylation_isomer`, `oxonium_isomer_ratio`, `hexnac_isomer`, `glycosite_pos`, `localization_prob`, `localization_level`
+- **Peptide & Glycan:** `peptide`, `proteins`, `glycan_composition`, `glycan_class`, `glycan_role`, `glycan_mass`, `pep_mass`, `delta_mass_da`, `ppm_error`
+- **Scoring & Localization:** `oxonium_count`, `peptide_score`, `glycan_score`, `frag_score`, `score`, `delta_score`, `discriminant_score`, `dissociation_mode`, `fucosylation_isomer`, `oxonium_isomer_ratio`, `hexnac_isomer`, `glycosite_pos`, `localization_prob`, `localization_level`
 - **Quantification & 2D FDR:** `ms1_intensity`, `q_value` (peptide-level), `glycan_q_value` (glycan-level)
 
 ---
@@ -106,7 +106,7 @@ sage-glyco config.json sample_timstof.d --glycan --fragmentation timstof_pasef -
 
 ## AI Usage Disclosure
 
-Portions of the Rust glycoproteomics module (`crates/sage/src/glycan.rs`), CLI wiring, documentation, and benchmark scripts were developed with AI-assisted software engineering using **Google Antigravity** (`Gemini 4 Hydrogen (Medium)`). All architecture decisions, parameter choices, unit/integration test validation (`148/148` tests), and benchmark evaluations were reviewed, edited, and verified by the human author (**Richard David Shipman III**).
+Portions of the Rust glycoproteomics module (`crates/sage/src/glycan.rs`), CLI wiring, documentation, and benchmark scripts were developed with AI-assisted software engineering using **Google Antigravity** (`Gemini 4 Hydrogen (Medium)`). All architecture decisions, parameter choices, unit/integration test validation (`156/156` tests), and benchmark evaluations were reviewed, edited, and verified by the human author (**Richard David Shipman III**).
 
 ---
 
