@@ -27,8 +27,13 @@ impl Fasta {
             let line = line.trim();
             if let Some(id) = line.strip_prefix('>') {
                 if !s.is_empty() {
-                    let acc: Arc<str> =
-                        Arc::from(last_id.split_ascii_whitespace().next().unwrap().to_string());
+                    let acc: Arc<str> = Arc::from(
+                        last_id
+                            .split_ascii_whitespace()
+                            .next()
+                            .unwrap_or("unknown")
+                            .to_string(),
+                    );
                     let seq = std::mem::take(&mut s);
                     if !acc.contains(&decoy_tag) || !generate_decoys {
                         targets.push((acc, seq));

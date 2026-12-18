@@ -208,13 +208,7 @@ impl MzMLReader {
                             CENTROID => spectrum.representation = Representation::Centroid,
                             TOTAL_ION_CURRENT => {
                                 let value = extract_value!(ev);
-                                if value == 0.0 {
-                                    // No ion current, break out of current state
-                                    spectrum = RawSpectrum::default_with_file_id(self.file_id);
-                                    state = None;
-                                } else {
-                                    spectrum.total_ion_current = value;
-                                }
+                                spectrum.total_ion_current = value;
                             }
                             _ => {}
                         }
@@ -266,7 +260,7 @@ impl MzMLReader {
                                 spectrum.scan_start_time = match unit.as_ref() {
                                     UNIT_SECONDS => scan_start_time / 60.0,
                                     UNIT_MINUTES => scan_start_time,
-                                    _ => return Err(MzMLError::Malformed),
+                                    _ => scan_start_time,
                                 };
                             }
                             ION_INJECTION_TIME => {

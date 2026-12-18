@@ -47,6 +47,7 @@ pub struct QueryData {
     precursor_tol_unit: Option<String>,
     precursor_charge_array: Option<Vec<u8>>,
     rt_in_minutes: Option<f32>,
+    inverse_ion_mobility: Option<f32>,
     ion_mz_array: Vec<f32>,
     ion_intensity_array: Vec<f32>,
 }
@@ -65,6 +66,7 @@ impl QueryData {
         self.precursor_tol_unit = self.default_params.tol_unit.clone();
         self.precursor_charge_array = self.default_params.charge_array.clone();
         self.rt_in_minutes = None;
+        self.inverse_ion_mobility = None;
         self.ion_mz_array = Vec::new();
         self.ion_intensity_array = Vec::new();
     }
@@ -89,6 +91,9 @@ impl QueryData {
 
         for precursor in &mut self.precursors {
             precursor.isolation_window = isolation_window;
+            if self.inverse_ion_mobility.is_some() {
+                precursor.inverse_ion_mobility = self.inverse_ion_mobility;
+            }
 
             if let Some(charge_array) = &self.precursor_charge_array {
                 for &charge in charge_array.iter() {
@@ -188,7 +193,9 @@ impl QueryParser {
             Self::parse_end,
             Self::parse_pepmass,
             Self::parse_title,
+            Self::parse_scans,
             Self::parse_charge,
+            Self::parse_ion_mobility,
             Self::parse_tol,
             Self::parse_tol_unit,
             Self::parse_rt,
@@ -250,6 +257,40 @@ impl QueryParser {
     pub fn parse_title(line: &str, query_data: &mut QueryData) -> Result<bool, MgfError> {
         if let Some(id_str) = line.strip_prefix("TITLE=") {
             query_data.id = id_str.to_string();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn parse_scans(line: &str, query_data: &mut QueryData) -> Result<bool, MgfError> {
+        if let Some(scans_str) = line
+            .strip_prefix("SCANS=")
+            .or_else(|| line.strip_prefix("RAWSCANS="))
+        {
+            if query_data.id.is_empty() && !scans_str.trim().is_empty() {
+                query_data.id = format!("scan={}", scans_str.trim());
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn parse_ion_mobility(line: &str, query_data: &mut QueryData) -> Result<bool, MgfError> {
+        if let Some(im_str) = line
+            .strip_prefix("ION_MOBILITY=")
+            .or_else(|| line.strip_prefix("1/K0="))
+            .or_else(|| line.strip_prefix("INVERSE_K0="))
+        {
+            // Bruker DataAnalysis 6.1 writes `ION_MOBILITY=<mz> <intensity> <1/K0>`,
+            // whereas standard exporters write `ION_MOBILITY=<1/K0>`. Taking the last
+            // positive float token handles both formats seamlessly.
+            if let Some(last_tok) = im_str.split_ascii_whitespace().last() {
+                if let Ok(inv_k0) = last_tok.parse::<f32>() {
+                    if inv_k0 > 0.0 {
+                        query_data.inverse_ion_mobility = Some(inv_k0);
+                    }
+                }
+            }
             return Ok(true);
         }
         Ok(false)
@@ -339,7 +380,10 @@ impl MgfReader {
 
         // embedded parameters
         while !default_params.is_query_start {
-            let line = lines.next().unwrap().trim();
+            let Some(raw_line) = lines.next() else {
+                return Ok(vec![]);
+            };
+            let line = raw_line.trim();
             for parser in &default_parsers {
                 match parser(line, &mut default_params) {
                     Ok(true) => break,
@@ -561,6 +605,28 @@ mod test {
             s.precursors[0].isolation_window,
             Some(Tolerance::Da(-3.0, 3.0))
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn parse_bruker_timstof_mgf_ion_mobility_and_scans() -> Result<(), MgfError> {
+        let s = r#"
+        BEGIN IONS
+        PEPMASS=651.29513 28973
+        CHARGE=2+
+        RTINSECONDS=121.052
+        ION_MOBILITY=651.29513 28973 0.933858
+        SCANS=5
+        204.0867 1540
+        366.1395 980
+        END IONS
+        "#;
+        let spectra = MgfReader::with_file_id(0).parse(s.to_string())?;
+        assert_eq!(spectra.len(), 1);
+        assert_eq!(spectra[0].id, "scan=5");
+        assert_eq!(spectra[0].precursors.len(), 1);
+        let inv_k0 = spectra[0].precursors[0].inverse_ion_mobility.unwrap();
+        assert!((inv_k0 - 0.933858).abs() < 1e-5);
         Ok(())
     }
 }

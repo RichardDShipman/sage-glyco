@@ -1,29 +1,85 @@
 cff-version: 1.2.0
-message: Please cite the following works when using this software.
+message: "If you use Sage-Glyco in academic research, please cite this software and the foundational Sage publication."
+title: "Sage-Glyco: Indexed Intact Glycoproteomics Search Across HCD, CID, EThcD, and 4D timsTOF-PASEF Dissociation Regimes"
+abstract: "Sage-Glyco extends the open-source proteomics search engine Sage (lazear/sage) for intact N- and O-linked glycopeptide identification across HCD, stepped-HCD, resonant CID, ETD, AI-ETD, EThcD, and 4D timsTOF-PASEF dissociation regimes. Developed using Google Antigravity with Gemini 4 Hydrogen (Medium)."
 type: software
+version: "0.1.0"
+date-released: "2026-12-16"
+license: "MIT"
+repository-code: "https://github.com/RichardDShipman/sage-glyco"
+keywords:
+  - "glycoproteomics"
+  - "glycoinformatics"
+  - "proteomics"
+  - "mass-spectrometry"
+  - "sage"
+  - "intact-glycopeptides"
+  - "timstof-pasef"
+  - "ethcd"
+  - "rust"
 authors:
-  - family-names: Lazear
-    given-names: Michael R.
-    orcid: https://orcid.org/0000-0001-5313-4262
-doi: 10.1021/acs.jproteome.3c00486
-identifiers:
-  - type: doi
-    value: 10.1021/acs.jproteome.3c00486
-  - type: url
-    value: http://dx.doi.org/10.1021/acs.jproteome.3c00486
-url: http://dx.doi.org/10.1021/acs.jproteome.3c00486
-preferred-citation:
-  authors:
-  - family-names: Lazear
-    given-names: Michael R.
-    orcid: https://orcid.org/0000-0001-5313-4262
-  date-published: 2023-11-22
-  doi: 10.1021/acs.jproteome.3c00486
-  issue: 11
-  journal: Journal of Open Source Software
-  publisher:
-    name: Open Journals
-  title: "Sage: An Open-Source Tool for Fast Proteomics Searching and Quantification at Scale"
-  type: article
-  url: "https://doi.org/10.1021/acs.jproteome.3c00486"
-  volume: 22
+  - family-names: Shipman
+    given-names: Richard David
+    orcid: "https://orcid.org/0000-0003-4731-5563"
+references:
+  - type: article
+    authors:
+      - family-names: Lazear
+        given-names: Michael R.
+        orcid: "https://orcid.org/0000-0001-5313-4262"
+    title: "Sage: An Open-Source Tool for Fast Proteomics Searching and Quantification at Scale"
+    journal: "Journal of Proteome Research"
+    year: 2023
+    volume: 22
+    issue: 11
+    start: 3652
+    end: 3659
+    doi: "10.1021/acs.jproteome.3c00486"
+  - type: article
+    authors:
+      - family-names: Liu
+        given-names: Ming-Qi
+      - family-names: Zeng
+        given-names: Wen-Feng
+      - family-names: Yang
+        given-names: Peng-Yuan
+    title: "pGlyco 2.0 enables precise N-glycoproteomics with comprehensive quality control and one-step mass spectrometry for intact glycopeptide identification"
+    journal: "Nature Communications"
+    year: 2017
+    volume: 8
+    pages: "438"
+    doi: "10.1038/s41467-017-00535-2"
+  - type: article
+    authors:
+      - family-names: Polasky
+        given-names: Daniel A.
+      - family-names: Yu
+        given-names: Fengchao
+      - family-names: Teo
+        given-names: Guo Ci
+      - family-names: Nesvizhskii
+        given-names: Alexey I.
+    title: "Fast and comprehensive N- and O-glycoproteomics analysis with MSFragger-Glyco"
+    journal: "Nature Methods"
+    year: 2020
+    volume: 17
+    pages: "1125-1132"
+    doi: "10.1038/s41592-020-0967-9"
+  - type: article
+    authors:
+      - family-names: Zeng
+        given-names: Wen-Feng
+      - family-names: Cao
+        given-names: Wan-Qiu
+      - family-names: Liu
+        given-names: Ming-Qi
+      - family-names: He
+        given-names: Si-Min
+      - family-names: Yang
+        given-names: Peng-Yuan
+    title: "Precise, fast and comprehensive analysis of intact glycopeptides and modified glycans with pGlyco3"
+    journal: "Nature Methods"
+    year: 2021
+    volume: 18
+    pages: "1515-1523"
+    doi: "10.1038/s41592-021-01306-0"

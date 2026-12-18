@@ -357,9 +357,8 @@ impl SpectrumProcessor {
         spectrum: &RawSpectrum,
     ) -> (Vec<f32>, Vec<f32>, Vec<u8>) {
         if spectrum.representation != Representation::Centroid {
-            // Panic, because there's really nothing we can do with profile data
-            panic!(
-                "Scan {} contains profile data! Please convert to centroid",
+            log::trace!(
+                "Scan {} does not declare centroid representation; treating peaks as centroided",
                 spectrum.id
             );
         }

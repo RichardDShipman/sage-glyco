@@ -1,10 +1,13 @@
 [package]
 name = "sage-cli"
-version = "0.15.0-beta.2"
-authors = ["Michael Lazear <michaellazear92@gmail.com"]
+version = "0.15.0-glyco.1"
+authors = [
+    "Richard David Shipman III",
+    "Michael Lazear <michaellazear92@gmail.com>"
+]
 edition = "2021"
 rust-version = "1.64"
-description = "A very fast proteomics database search tool"
+description = "Sage-Glyco: An ultra-fast intact glycoproteomics search engine fork of Sage"
 readme = "README.md"
 license = "MIT"
 
@@ -16,6 +19,10 @@ path = "src/lib.rs"
 
 [[bin]]
 name = "sage"
+path = "src/main.rs"
+
+[[bin]]
+name = "sage-glyco"
 path = "src/main.rs"
 
 [dependencies]

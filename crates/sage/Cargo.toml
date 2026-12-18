@@ -1,10 +1,13 @@
 [package]
 name = "sage-core"
-version = "0.15.0-beta.2"
-authors = ["Michael Lazear <michaellazear92@gmail.com"]
+version = "0.15.0-glyco.1"
+authors = [
+    "Richard David Shipman III",
+    "Michael Lazear <michaellazear92@gmail.com>"
+]
 edition = "2021"
 rust-version = "1.64"
-description = "A very fast proteomics database search tool"
+description = "Core search and glycoproteomics indexing engine for Sage-Glyco"
 readme = "README.md"
 license = "MIT"
 

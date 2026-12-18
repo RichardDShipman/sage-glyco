@@ -84,6 +84,24 @@ fn main() -> anyhow::Result<()> {
                 .help("Write `.html` report file"),
         )
         .arg(
+            Arg::new("glycan")
+                .long("glycan")
+                .action(clap::ArgAction::SetTrue)
+                .help("Enable intact glycopeptide search and diagnostic oxonium triage (Arbor Glyco-Sage)"),
+        )
+        .arg(
+            Arg::new("fragmentation")
+                .long("fragmentation")
+                .value_parser(clap::builder::NonEmptyStringValueParser::new())
+                .help("Dissociation mode for glycopeptide scoring: hcd, sce_hcd, cid, etd, ai_etd, ethcd, timstof_pasef, or auto"),
+        )
+        .arg(
+            Arg::new("tolerance-1-k0")
+                .long("tolerance-1-k0")
+                .value_parser(value_parser!(f64))
+                .help("Ion mobility 1/K0 tolerance window [V*s/cm^2] for timsTOF-PASEF 4D de-chimerization (default: 0.05)"),
+        )
+        .arg(
             Arg::new("disable-telemetry")
                 .long("disable-telemetry-i-dont-want-to-improve-sage")
                 .action(clap::ArgAction::SetFalse)
