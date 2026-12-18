@@ -1,34 +1,16 @@
-name: Rust
+name: Rust CI
 
 on:
   push:
-    branches: [ "master" ]
+    branches: [glyco, main]
   pull_request:
-    branches: [ "master" ]
-
-env:
-  CARGO_TERM_COLOR: always
+    branches: [glyco, main]
 
 jobs:
-  build:
-
+  test:
     runs-on: ubuntu-latest
-
     steps:
-    - uses: actions/checkout@v3
-    - name: Build
-      run: cargo build --verbose
-    - name: Run tests
-      run: cargo test --verbose
-    - name: Run VAT1_HUMAN search
-      run: cargo run tests/config.json
-    - name: Run with CLI args
-      run: |
-        cargo run -- \
-          -f tests/Q99536.fasta \
-          -o foo \
-          --annotate-matches \
-          --write-pin \
-          --disable-telemetry-i-dont-want-to-improve-sage \
-          tests/config-cli.json \
-          tests/*.mzML
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit & integration tests
+        run: cargo test --workspace

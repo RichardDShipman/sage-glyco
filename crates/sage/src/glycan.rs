@@ -156,6 +156,9 @@ pub struct GlycanSearchParameters {
     /// Dynamic fragment mass tolerance in ppm (wired from JSON config, FR-GS-15)
     #[serde(default = "default_fragment_tol_ppm")]
     pub fragment_tol_ppm: f64,
+    /// Optional absolute fragment mass tolerance in Da (for ion-trap CID, R6)
+    #[serde(default)]
+    pub fragment_tol_da: Option<f64>,
     /// Target glycan composition library name or path
     pub library: String,
 }
@@ -186,6 +189,7 @@ impl Default for GlycanSearchParameters {
             tolerance_1_k0: 0.05,
             precursor_tol_ppm: 10.0,
             fragment_tol_ppm: 20.0,
+            fragment_tol_da: None,
             library: "mammalian_standard".to_string(),
         }
     }
@@ -742,8 +746,13 @@ pub fn resolve_dissociation_mode(
     if has_mobility {
         return DissociationMode::TimsTofPasef;
     }
+    // Ion-trap CID: wide Da tolerance (>= 0.15 Da) or truncated low-mass cutoff (>= 180 m/z)
+    let min_mz = peaks.first().map(|p| p.0).unwrap_or(0.0);
+    if frag_tol_da >= 0.15 || (min_mz >= 180.0 && peaks.len() >= 8) {
+        return DissociationMode::Cid;
+    }
     let mut ox_count = 0;
-    for &ox in &[204.0867, 366.1395, 138.0550] {
+    for &ox in &[126.0550, 138.0550, 168.0655, 186.0761, 204.0867, 292.1027, 366.1395] {
         for &(mz, intensity) in peaks {
             if (mz - ox).abs() <= frag_tol_da && (intensity / base_intensity) >= 0.02 {
                 ox_count += 1;
@@ -751,8 +760,12 @@ pub fn resolve_dissociation_mode(
             }
         }
     }
-    if ox_count >= 2 {
+    if ox_count >= 4 {
+        DissociationMode::SceHcd
+    } else if ox_count >= 2 {
         DissociationMode::Hcd
+    } else if ox_count == 0 && peaks.len() >= 8 {
+        DissociationMode::Etd
     } else {
         DissociationMode::Cid
     }
@@ -879,12 +892,12 @@ pub struct RustGlycoSearchEngine {
 }
 
 impl RustGlycoSearchEngine {
-    /// Build a new `RustGlycoSearchEngine` from `GlycanSearchParameters` and `IndexedDatabase`.
-    pub fn from_database(
+    /// Build a new `RustGlycoSearchEngine` from `GlycanSearchParameters` and `IndexedDatabase`, failing loud on invalid libraries.
+    pub fn try_from_database(
         params: GlycanSearchParameters,
         db: &crate::database::IndexedDatabase,
-    ) -> Self {
-        let glycans = Self::generate_glycan_library(&params);
+    ) -> Result<Self, String> {
+        let glycans = Self::generate_glycan_library_strict(&params)?;
         let mut peptides = Vec::new();
 
         for pep in &db.peptides {
@@ -928,11 +941,19 @@ impl RustGlycoSearchEngine {
         });
         peptides.dedup_by(|a, b| a.decoy == b.decoy && a.sequence == b.sequence && (a.mass - b.mass).abs() < 1e-4);
 
-        Self {
+        Ok(Self {
             params,
             glycans,
             peptides,
-        }
+        })
+    }
+
+    /// Build a new `RustGlycoSearchEngine` from `GlycanSearchParameters` and `IndexedDatabase`.
+    pub fn from_database(
+        params: GlycanSearchParameters,
+        db: &crate::database::IndexedDatabase,
+    ) -> Self {
+        Self::try_from_database(params, db).unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn find_glycosylation_site(seq: &str, mode: GlycanMode) -> usize {
@@ -1167,6 +1188,21 @@ impl RustGlycoSearchEngine {
     fn max_intensity_in_ppm_window(peaks: &[(f64, f64)], target_mz: f64, frag_ppm: f64) -> f64 {
         let tol_da = (target_mz * frag_ppm * 1e-6).max(0.002);
         Self::max_intensity_in_window(peaks, target_mz, tol_da)
+    }
+
+    /// Analyzer-aware fragment matching: honors absolute Da tolerance (e.g. ion-trap CID) when configured, else PPM.
+    #[inline]
+    fn max_intensity_in_frag_tol(
+        peaks: &[(f64, f64)],
+        target_mz: f64,
+        frag_ppm: f64,
+        frag_tol_da: Option<f64>,
+    ) -> f64 {
+        if let Some(da) = frag_tol_da {
+            Self::max_intensity_in_window(peaks, target_mz, da)
+        } else {
+            Self::max_intensity_in_ppm_window(peaks, target_mz, frag_ppm)
+        }
     }
 
     /// Score sequence-discriminating peptide backbone b and y ions (z=1 and z=2 for high-charge precursors) via binary search.
@@ -1664,7 +1700,9 @@ impl RustGlycoSearchEngine {
         peaks.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
 
         let inv_k0_opt = precursor.inverse_ion_mobility.map(|v| v as f64);
-        let init_frag_tol = (1000.0 * self.params.fragment_tol_ppm * 1e-6).max(0.005);
+        let frag_tol_da_opt = self.params.fragment_tol_da;
+        let init_frag_tol = frag_tol_da_opt
+            .unwrap_or_else(|| (1000.0 * self.params.fragment_tol_ppm * 1e-6).max(0.005));
         let active_mode = resolve_dissociation_mode(
             self.params.fragmentation_mode,
             &peaks,
@@ -1684,18 +1722,35 @@ impl RustGlycoSearchEngine {
         } else {
             self.params.precursor_tol_ppm
         };
-        let frag_tol = (1000.0 * frag_ppm * 1e-6).max(0.005);
+        let frag_tol = frag_tol_da_opt.unwrap_or_else(|| (1000.0 * frag_ppm * 1e-6).max(0.005));
+        let backbone_frag_ppm = if let Some(da) = frag_tol_da_opt {
+            (da / 500.0 * 1e6).max(frag_ppm)
+        } else {
+            frag_ppm
+        };
         let min_ox_rel = self.params.min_oxonium_intensity;
 
-        // 1. 18-plex oxonium ion triage via per-peak m/z-proportional PPM binary search (FR-GS-16)
+        // 1. 18-plex oxonium ion triage via analyzer-aware tolerance (FR-GS-16 / R6)
         let mut ox_count = 0usize;
         for &ox in &DIAGNOSTIC_OXONIUM_IONS_18PLEX {
-            let inten = Self::max_intensity_in_ppm_window(&peaks, ox, frag_ppm);
+            let inten = Self::max_intensity_in_frag_tol(&peaks, ox, frag_ppm, frag_tol_da_opt);
             if (inten / base_intensity) >= min_ox_rel {
                 ox_count += 1;
             }
         }
-        let ox512_int = Self::max_intensity_in_ppm_window(&peaks, OXONIUM_ANTENNA_LEWIS, frag_ppm);
+        let ox512_int = Self::max_intensity_in_frag_tol(
+            &peaks,
+            OXONIUM_ANTENNA_LEWIS,
+            frag_ppm,
+            frag_tol_da_opt,
+        );
+        // Composition-conditional sialic acid oxoniums (NeuAc 292/274 vs NeuGc 308/290)
+        let neuac_ox_rel = (Self::max_intensity_in_frag_tol(&peaks, 292.1027, frag_ppm, frag_tol_da_opt)
+            + Self::max_intensity_in_frag_tol(&peaks, 274.0921, frag_ppm, frag_tol_da_opt))
+            / base_intensity;
+        let neugc_ox_rel = (Self::max_intensity_in_frag_tol(&peaks, 308.0976, frag_ppm, frag_tol_da_opt)
+            + Self::max_intensity_in_frag_tol(&peaks, 290.0870, frag_ppm, frag_tol_da_opt))
+            / base_intensity;
 
         let is_oxonium_positive = ox_count >= 2
             || ((active_mode == DissociationMode::Cid || active_mode == DissociationMode::TimsTofPasef)
@@ -1813,7 +1868,7 @@ impl RustGlycoSearchEngine {
                         let y_base_mass = pep.mass;
                         let y_frags = glycan.theoretical_y_ions(y_base_mass, charge);
                         for frag in &y_frags {
-                            let inten = Self::max_intensity_in_ppm_window(&peaks, frag.mz, frag_ppm);
+                            let inten = Self::max_intensity_in_frag_tol(&peaks, frag.mz, frag_ppm, frag_tol_da_opt);
                             if inten > 0.0 {
                                 matched_y += 1;
                                 let w = match frag.kind {
@@ -1847,7 +1902,7 @@ impl RustGlycoSearchEngine {
                                 charge,
                             );
                             for frag in &nl_frags {
-                                let inten = Self::max_intensity_in_ppm_window(&peaks, frag.mz, frag_ppm);
+                                let inten = Self::max_intensity_in_frag_tol(&peaks, frag.mz, frag_ppm, frag_tol_da_opt);
                                 if inten > 0.0 {
                                     matched_y += 1;
                                     frag_score += 10.0 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
@@ -1859,7 +1914,7 @@ impl RustGlycoSearchEngine {
                         {
                             let cz_frags = glycan.theoretical_cz_glyco_ions(&pep.sequence, pep.site_index);
                             for frag in &cz_frags {
-                                let inten = Self::max_intensity_in_ppm_window(&peaks, frag.mz, frag_ppm);
+                                let inten = Self::max_intensity_in_frag_tol(&peaks, frag.mz, frag_ppm, frag_tol_da_opt);
                                 if inten > 0.0 {
                                     matched_y += 1;
                                     cz_matched += 1;
@@ -1874,7 +1929,30 @@ impl RustGlycoSearchEngine {
                                 cz_score *= 1.12;
                             }
                         }
-                        let glycan_comp_score = (frag_score - cz_score) + (ox_count as f64) * 2.5;
+                        // Composition-conditional oxonium scoring (NeuAc 292/274 vs NeuGc 308/290 & 512 Lewis fucose)
+                        let mut oxonium_comp_adj = 0.0_f64;
+                        let ox_diag_mode = active_mode != DissociationMode::Cid && active_mode != DissociationMode::Etd;
+                        if glycan.neugc > 0 {
+                            if neugc_ox_rel >= 0.01 {
+                                oxonium_comp_adj += 12.0 * (1.0 + (neugc_ox_rel * 100.0).ln_1p());
+                            } else if ox_diag_mode {
+                                oxonium_comp_adj -= 20.0 * (glycan.neugc as f64);
+                                if neuac_ox_rel >= 0.01 {
+                                    oxonium_comp_adj -= 15.0;
+                                }
+                            }
+                        }
+                        if glycan.neuac > 0 {
+                            if neuac_ox_rel >= 0.01 {
+                                oxonium_comp_adj += 10.0 * (1.0 + (neuac_ox_rel * 100.0).ln_1p());
+                            } else if neugc_ox_rel >= 0.01 && ox_diag_mode {
+                                oxonium_comp_adj -= 20.0 * (glycan.neuac as f64);
+                            }
+                        }
+                        if glycan.dhex > 0 && ox512_int > 0.0 {
+                            oxonium_comp_adj += 6.0 * (1.0 + (ox512_int / base_intensity * 100.0).ln_1p());
+                        }
+                        let glycan_comp_score = ((frag_score - cz_score) + (ox_count as f64) * 2.5 + oxonium_comp_adj).max(0.0);
 
                         if self.params.require_core_fragments && matched_y == 0 {
                             continue;
@@ -1891,7 +1969,7 @@ impl RustGlycoSearchEngine {
                         let (by_score, by_matched) = Self::score_backbone_by_ions(
                             &pep.sequence,
                             &peaks,
-                            frag_ppm,
+                            backbone_frag_ppm,
                             base_intensity,
                             charge,
                             pep.decoy,
@@ -1938,6 +2016,7 @@ impl RustGlycoSearchEngine {
                         };
                         let total_score = frag_score
                             + (ox_count as f64) * 2.5
+                            + oxonium_comp_adj
                             + gaussian_mass_bonus
                             + ccs_bonus
                             - ppm_err.abs() * 0.15
@@ -1988,7 +2067,7 @@ impl RustGlycoSearchEngine {
                             let mut decoy_glycan_score = (ox_count as f64) * 2.5;
                             let decoy_y_frags = glycan.theoretical_y_ions(pep.mass + decoy_shift_da, charge);
                             for frag in &decoy_y_frags {
-                                let inten = Self::max_intensity_in_ppm_window(&peaks, frag.mz, frag_ppm);
+                                let inten = Self::max_intensity_in_frag_tol(&peaks, frag.mz, frag_ppm, frag_tol_da_opt);
                                 if inten > 0.0 {
                                     let w = match frag.kind {
                                         GlycopeptideFragmentKind::Y0 | GlycopeptideFragmentKind::Y1 => 18.0,
@@ -2802,5 +2881,204 @@ mod tests {
         let plant_lib =
             RustGlycoSearchEngine::generate_glycan_library_strict(&plant_params).unwrap();
         assert!(plant_lib.iter().any(|e| e.0.xyl > 0));
+    }
+
+    #[test]
+    fn test_resolve_dissociation_mode_auto_dispatch() {
+        let hcd_peaks = vec![
+            (126.0550, 400.0),
+            (138.0550, 900.0),
+            (168.0655, 500.0),
+            (186.0761, 450.0),
+            (204.0867, 1000.0),
+            (366.1395, 600.0),
+        ];
+        assert_eq!(
+            resolve_dissociation_mode(DissociationMode::Auto, &hcd_peaks, 1000.0, 0.02, true),
+            DissociationMode::TimsTofPasef
+        );
+        assert_eq!(
+            resolve_dissociation_mode(DissociationMode::Auto, &hcd_peaks, 1000.0, 0.02, false),
+            DissociationMode::SceHcd
+        );
+        let hcd2 = vec![(204.0867, 1000.0), (366.1395, 600.0)];
+        assert_eq!(
+            resolve_dissociation_mode(DissociationMode::Auto, &hcd2, 1000.0, 0.02, false),
+            DissociationMode::Hcd
+        );
+        // Ion-trap CID: 0.5 Da tolerance
+        assert_eq!(
+            resolve_dissociation_mode(DissociationMode::Auto, &hcd2, 1000.0, 0.5, false),
+            DissociationMode::Cid
+        );
+        // ETD: no oxonium ions, narrow tolerance, >= 8 peaks (with <180 m/z Orbitrap peaks)
+        let mut etd_peaks = vec![(145.0, 50.0)];
+        etd_peaks.extend((0..9).map(|i| (300.0 + (i as f64) * 80.0, 500.0)));
+        assert_eq!(
+            resolve_dissociation_mode(DissociationMode::Auto, &etd_peaks, 1000.0, 0.02, false),
+            DissociationMode::Etd
+        );
+    }
+
+    #[test]
+    fn test_composition_conditional_neugc_vs_neuac_oxonium_gating() {
+        let params = GlycanSearchParameters {
+            mode: GlycanMode::NLinked,
+            fragmentation_mode: DissociationMode::Hcd,
+            min_oxonium_intensity: 0.02,
+            require_core_fragments: true,
+            min_fragment_score: 5.0,
+            min_total_score: 10.0,
+            oxonium_triage: true,
+            fdr_threshold: 0.01,
+            precursor_tol_ppm: 15.0,
+            fragment_tol_ppm: 25.0,
+            ..Default::default()
+        };
+        let pep_seq = "AANASK";
+        let pep_mass =
+            pep_seq.bytes().map(RustGlycoSearchEngine::aa_residue_mass).sum::<f64>() + 18.010564684;
+        let g_neuac = GlycanComposition::new(5, 4, 0, 1);
+        let g_neugc = GlycanComposition {
+            neugc: 1,
+            ..GlycanComposition::new(5, 4, 0, 0)
+        };
+        // Precursor tuned to g_neugc so only the NeuGc oxonium gate distinguishes them if NeuGc lacks 308/290
+        let precursor_mz_neuac =
+            ((pep_mass + g_neuac.monoisotopic_mass()) / 2.0 + 1.00727646677) as f32;
+        let engine = RustGlycoSearchEngine {
+            params,
+            glycans: vec![
+                (
+                    g_neuac,
+                    g_neuac.monoisotopic_mass(),
+                    g_neuac.to_verbose_string(),
+                    "Sialylated",
+                    GlycanRole::Target,
+                ),
+                (
+                    g_neugc,
+                    g_neugc.monoisotopic_mass(),
+                    g_neugc.to_verbose_string(),
+                    "Sialylated",
+                    GlycanRole::Entrapment,
+                ),
+            ],
+            peptides: vec![IndexedGlycoPeptide {
+                mass: pep_mass,
+                sequence: pep_seq.to_string(),
+                proteins: "sp|P00001|TEST_HUMAN".to_string(),
+                decoy: false,
+                site_index: 2,
+            }],
+        };
+        let y0 = pep_mass + 1.00727646677;
+        let y1 = pep_mass + HEXNAC_MASS + 1.00727646677;
+        let b3 = (71.03711 + 71.03711 + 114.04293) + 1.00727646677;
+        let spec = crate::spectrum::ProcessedSpectrum {
+            level: 2,
+            id: "scan=2".to_string(),
+            file_id: 0,
+            scan_start_time: 10.0,
+            ion_injection_time: 1.0,
+            total_ion_current: 1000.0,
+            precursors: vec![crate::spectrum::Precursor {
+                mz: precursor_mz_neuac,
+                charge: Some(2),
+                intensity: Some(10000.0),
+                inverse_ion_mobility: None,
+                ..Default::default()
+            }],
+            masses: vec![
+                (138.0550 - 1.0072765) as f32,
+                (204.0867 - 1.0072765) as f32,
+                (274.0921 - 1.0072765) as f32,
+                (292.1027 - 1.0072765) as f32,
+                (366.1395 - 1.0072765) as f32,
+                (b3 - 1.0072765) as f32,
+                (y0 - 1.0072765) as f32,
+                (y1 - 1.0072765) as f32,
+            ],
+            intensities: vec![400.0, 1000.0, 350.0, 600.0, 400.0, 300.0, 800.0, 900.0],
+            charges: vec![1, 1, 1, 1, 1, 1, 1, 1],
+            mobilities: vec![],
+        };
+        let (_, psm_opt) = engine.search_spectrum(&spec, "test.mgf");
+        let psm = psm_opt.expect("expected NeuAc PSM");
+        assert_eq!(psm.glycan_role, "target");
+    }
+
+    #[test]
+    fn test_search_spectrum_honors_da_fragment_tolerance() {
+        let pep_seq = "AANASK";
+        let pep_mass =
+            pep_seq.bytes().map(RustGlycoSearchEngine::aa_residue_mass).sum::<f64>() + 18.010564684;
+        let glycan = GlycanComposition::new(5, 2, 0, 0);
+        let glycan_mass = glycan.monoisotopic_mass();
+        let precursor_mz = ((pep_mass + glycan_mass) / 2.0 + 1.00727646677) as f32;
+
+        // Shift Y0 and Y1 by +0.30 Da (typical low-res ion-trap CID offset, outside 20 ppm)
+        let y0 = pep_mass + 1.00727646677 + 0.30;
+        let y1 = pep_mass + HEXNAC_MASS + 1.00727646677 + 0.30;
+        let b2 = (71.03711 + 71.03711) + 1.00727646677 + 0.30;
+        let spec = crate::spectrum::ProcessedSpectrum {
+            level: 2,
+            id: "scan=3".to_string(),
+            file_id: 0,
+            scan_start_time: 10.0,
+            ion_injection_time: 1.0,
+            total_ion_current: 1000.0,
+            precursors: vec![crate::spectrum::Precursor {
+                mz: precursor_mz,
+                charge: Some(2),
+                intensity: Some(10000.0),
+                inverse_ion_mobility: None,
+                ..Default::default()
+            }],
+            masses: vec![
+                (204.0867 - 1.0072765) as f32,
+                (366.1395 - 1.0072765) as f32,
+                (b2 - 1.0072765) as f32,
+                (y0 - 1.0072765) as f32,
+                (y1 - 1.0072765) as f32,
+                500.0,
+                600.0,
+                700.0,
+            ],
+            intensities: vec![500.0, 400.0, 300.0, 800.0, 900.0, 100.0, 100.0, 100.0],
+            charges: vec![1, 1, 1, 1, 1, 1, 1, 1],
+            mobilities: vec![],
+        };
+
+        let make_engine = |da_opt: Option<f64>| RustGlycoSearchEngine {
+            params: GlycanSearchParameters {
+                mode: GlycanMode::NLinked,
+                fragmentation_mode: DissociationMode::Cid,
+                require_core_fragments: true,
+                min_fragment_score: 5.0,
+                min_total_score: 10.0,
+                oxonium_triage: false,
+                fragment_tol_ppm: 20.0,
+                fragment_tol_da: da_opt,
+                ..Default::default()
+            },
+            glycans: vec![(
+                glycan,
+                glycan_mass,
+                "Hex(5)HexNAc(2)".to_string(),
+                "High-Mannose",
+                GlycanRole::Target,
+            )],
+            peptides: vec![IndexedGlycoPeptide {
+                mass: pep_mass,
+                sequence: pep_seq.to_string(),
+                proteins: "sp|P00001|TEST_HUMAN".to_string(),
+                decoy: false,
+                site_index: 2,
+            }],
+        };
+
+        assert!(make_engine(None).search_spectrum(&spec, "cid.mgf").1.is_none());
+        assert!(make_engine(Some(0.5)).search_spectrum(&spec, "cid.mgf").1.is_some());
     }
 }

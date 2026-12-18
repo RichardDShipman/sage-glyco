@@ -1872,10 +1872,11 @@ impl Runner {
         parquet: bool,
     ) -> anyhow::Result<telemetry::Telemetry> {
         let engine_start = Instant::now();
-        let glyco_engine = sage_core::glycan::RustGlycoSearchEngine::from_database(
+        let glyco_engine = sage_core::glycan::RustGlycoSearchEngine::try_from_database(
             glycan_params.clone(),
             &self.database,
-        );
+        )
+        .map_err(|e| anyhow::anyhow!("Invalid glycan configuration: {}", e))?;
         info!(
             "RustGlycoSearchEngine initialized: {} sequon peptides, {} glycans in {} ms",
             glyco_engine.peptides.len(),
@@ -2228,6 +2229,8 @@ impl Runner {
             "fragmentation_mode": format!("{:?}", glycan_params.fragmentation_mode).to_lowercase(),
             "glycan_mode": format!("{:?}", glycan_params.mode).to_lowercase(),
             "glycan_library": glycan_params.library,
+            "fragment_tol_ppm": glycan_params.fragment_tol_ppm,
+            "fragment_tol_da": glycan_params.fragment_tol_da,
             "tolerance_1_k0": glycan_params.tolerance_1_k0,
             "glycan_db_size": glycan_db_size,
             "glycan_target_count": glycan_target_count,

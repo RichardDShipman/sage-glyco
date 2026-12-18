@@ -255,6 +255,7 @@ impl From<GlycanOptions> for sage_core::glycan::GlycanSearchParameters {
             tolerance_1_k0: value.tolerance_1_k0.unwrap_or(default.tolerance_1_k0),
             precursor_tol_ppm: default.precursor_tol_ppm,
             fragment_tol_ppm: default.fragment_tol_ppm,
+            fragment_tol_da: default.fragment_tol_da,
             library: value.library.unwrap_or(default.library),
         };
         if params.min_oxonium_intensity > 0.10 {
@@ -485,8 +486,18 @@ impl Input {
                 if let sage_core::mass::Tolerance::Ppm(lo, hi) = self.precursor_tol {
                     gp.precursor_tol_ppm = (lo.abs().max(hi.abs())) as f64;
                 }
-                if let sage_core::mass::Tolerance::Ppm(lo, hi) = self.fragment_tol {
-                    gp.fragment_tol_ppm = (lo.abs().max(hi.abs())) as f64;
+                match self.fragment_tol {
+                    sage_core::mass::Tolerance::Ppm(lo, hi) => {
+                        gp.fragment_tol_ppm = (lo.abs().max(hi.abs())) as f64;
+                        gp.fragment_tol_da = None;
+                    }
+                    sage_core::mass::Tolerance::Da(lo, hi) => {
+                        gp.fragment_tol_da = Some((lo.abs().max(hi.abs())) as f64);
+                    }
+                    sage_core::mass::Tolerance::Pct(lo, hi) => {
+                        gp.fragment_tol_ppm = ((lo.abs().max(hi.abs())) as f64) * 1e4;
+                        gp.fragment_tol_da = None;
+                    }
                 }
                 gp
             }),
