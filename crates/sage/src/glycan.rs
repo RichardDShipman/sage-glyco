@@ -1723,7 +1723,10 @@ impl RustGlycoSearchEngine {
             let y_vote_min: u16 = 1;
             let use_y_prefilter = !matches!(
                 active_mode,
-                DissociationMode::Cid | DissociationMode::Etd | DissociationMode::AiEtd
+                DissociationMode::Cid
+                    | DissociationMode::Etd
+                    | DissociationMode::AiEtd
+                    | DissociationMode::Ethcd
             ) && y_votes.iter().any(|v| v.votes >= y_vote_min);
 
             for (glycan_idx, (glycan, glycan_mass, glycan_str, glycan_class, glycan_role)) in
