@@ -2086,6 +2086,12 @@ impl Runner {
             "ms1_intensity",
             "q_value",
             "glycan_q_value",
+            "monoisotope_offset",
+            "sialic_loss_count",
+            "y_vote_count",
+            "fragment_tol_used",
+            "hypothesis_class",
+            "definition_level",
         ]);
         wtr.write_byte_record(&headers)?;
 
@@ -2125,6 +2131,12 @@ impl Runner {
             rec.push_field(format!("{:.1}", p.ms1_intensity).as_bytes());
             rec.push_field(format!("{:.5}", p.q_value).as_bytes());
             rec.push_field(format!("{:.5}", p.glycan_q_value).as_bytes());
+            rec.push_field(itoa::Buffer::new().format(p.monoisotope_offset).as_bytes());
+            rec.push_field(itoa::Buffer::new().format(p.sialic_loss_count).as_bytes());
+            rec.push_field(itoa::Buffer::new().format(p.y_vote_count).as_bytes());
+            rec.push_field(p.fragment_tol_used.as_bytes());
+            rec.push_field(p.hypothesis_class.as_bytes());
+            rec.push_field(b"composition");
             wtr.write_byte_record(&rec)?;
         }
 

@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 
 pub mod candidates;
 pub mod composition;
+pub mod fdr;
 pub mod library;
+pub mod open_search;
 
 /// Monoisotopic masses of common monosaccharide building blocks in daltons.
 pub const HEX_MASS: f64 = 162.052824;      // Hexose (Gal, Man, Glc)
@@ -873,6 +875,8 @@ pub struct GlycanPSMRecord {
     pub fragment_tol_used: String,
     #[serde(default)]
     pub sialic_loss_count: u8,
+    #[serde(default)]
+    pub hypothesis_class: String,
 }
 
 impl GlycanComposition {
@@ -1179,7 +1183,7 @@ impl RustGlycoSearchEngine {
     /// and (when `include_hex_hexnac` is true for O-linked/Both) Core-1 `b+HexHexNAc`/`y+HexHexNAc` ions (FR-GS-14),
     /// propagating variable M+15.994915 oxidation when present in `indexed_pep_mass` (FR-GS-19).
     /// Returns `(backbone_score, matched_ion_count)`.
-    fn score_backbone_by_ions(
+    pub(crate) fn score_backbone_by_ions(
         seq: &str,
         peaks: &[(f64, f64)],
         frag_ppm: f64,
@@ -2125,6 +2129,13 @@ impl RustGlycoSearchEngine {
                                     format!("{frag_ppm:.1}ppm")
                                 },
                                 sialic_loss_count: sialic_loss,
+                                hypothesis_class: if sialic_loss > 0 {
+                                    "loss".to_string()
+                                } else if iso_rung != 0 {
+                                    "offset".to_string()
+                                } else {
+                                    "closed".to_string()
+                                },
                             });
                         }
                     }
@@ -2144,187 +2155,7 @@ impl RustGlycoSearchEngine {
     /// Compute Fisher Linear Discriminant rescoring (`FR-GS-24`), target-decoy `q_value`,
     /// and independent 2D decoy-glycan `glycan_q_value` (`FR-GS-23`) across `GlycanPSMRecord`s.
     pub fn compute_q_values(psms: &mut [GlycanPSMRecord]) {
-        if psms.is_empty() {
-            return;
-        }
-
-        // 1. L2-Regularized Score-Anchored Standardized Fisher LDA Rescoring (FR-GS-31)
-        let n_t = psms.iter().filter(|p| !p.is_decoy).count();
-        let n_d = psms.iter().filter(|p| p.is_decoy).count();
-        if n_t >= 10 && n_d >= 5 {
-            let raw_feat = |p: &GlycanPSMRecord| -> [f64; 5] {
-                [
-                    p.score,
-                    p.peptide_score,
-                    p.glycan_score,
-                    (-0.5 * (p.ppm_error / 4.0).powi(2)).exp(),
-                    p.delta_score,
-                ]
-            };
-            let n_all = psms.len() as f64;
-            let mut g_sum = [0.0_f64; 5];
-            for p in psms.iter() {
-                let r = raw_feat(p);
-                for i in 0..5 {
-                    g_sum[i] += r[i];
-                }
-            }
-            let mut g_mean = [0.0_f64; 5];
-            for i in 0..5 {
-                g_mean[i] = g_sum[i] / n_all;
-            }
-            let mut g_var = [0.0_f64; 5];
-            for p in psms.iter() {
-                let r = raw_feat(p);
-                for i in 0..5 {
-                    let d = r[i] - g_mean[i];
-                    g_var[i] += d * d;
-                }
-            }
-            let mut g_std = [1.0_f64; 5];
-            for i in 0..5 {
-                g_std[i] = ((g_var[i] / n_all) + 1e-6).sqrt();
-            }
-            let feat = |p: &GlycanPSMRecord| -> [f64; 5] {
-                let r = raw_feat(p);
-                [
-                    (r[0] - g_mean[0]) / g_std[0],
-                    (r[1] - g_mean[1]) / g_std[1],
-                    (r[2] - g_mean[2]) / g_std[2],
-                    (r[3] - g_mean[3]) / g_std[3],
-                    (r[4] - g_mean[4]) / g_std[4],
-                ]
-            };
-            let mut sum_t = [0.0_f64; 5];
-            let mut sum_d = [0.0_f64; 5];
-            for p in psms.iter() {
-                let f = feat(p);
-                let acc = if p.is_decoy { &mut sum_d } else { &mut sum_t };
-                for i in 0..5 {
-                    acc[i] += f[i];
-                }
-            }
-            let mut mu_t = [0.0_f64; 5];
-            let mut mu_d = [0.0_f64; 5];
-            for i in 0..5 {
-                mu_t[i] = sum_t[i] / (n_t as f64);
-                mu_d[i] = sum_d[i] / (n_d as f64);
-            }
-            let mut var_t = [0.0_f64; 5];
-            let mut var_d = [0.0_f64; 5];
-            for p in psms.iter() {
-                let f = feat(p);
-                if p.is_decoy {
-                    for i in 0..5 {
-                        let d = f[i] - mu_d[i];
-                        var_d[i] += d * d;
-                    }
-                } else {
-                    for i in 0..5 {
-                        let d = f[i] - mu_t[i];
-                        var_t[i] += d * d;
-                    }
-                }
-            }
-            let mut w = [0.0_f64; 5];
-            let mut norm2 = 0.0_f64;
-            for i in 0..5 {
-                let vt = var_t[i] / (n_t as f64);
-                let vd = var_d[i] / (n_d as f64);
-                // L2 ridge regularization (+ 1.0) prevents noise-feature blowup
-                let raw = ((mu_t[i] - mu_d[i]) / (vt + vd + 1.0)).max(0.0);
-                w[i] = raw;
-                norm2 += raw * raw;
-            }
-            let norm = norm2.sqrt();
-            if norm > 1e-9 {
-                for i in 0..5 {
-                    w[i] /= norm;
-                }
-                for p in psms.iter_mut() {
-                    let f = feat(p);
-                    let lda_z: f64 = (0..5).map(|i| w[i] * f[i]).sum();
-                    let ds = 0.75 * f[0] + 0.25 * lda_z;
-                    p.discriminant_score = (ds * 100.0).round() / 100.0;
-                }
-            } else {
-                for p in psms.iter_mut() {
-                    p.discriminant_score = ((0.85 * p.score
-                        + 0.15 * p.delta_score
-                        + 10.0 * (-0.5 * (p.ppm_error / 4.0).powi(2)).exp())
-                        * 100.0)
-                        .round()
-                        / 100.0;
-                }
-            }
-        } else {
-            for p in psms.iter_mut() {
-                p.discriminant_score = ((0.85 * p.score
-                    + 0.15 * p.delta_score
-                    + 10.0 * (-0.5 * (p.ppm_error / 4.0).powi(2)).exp())
-                    * 100.0)
-                    .round()
-                    / 100.0;
-            }
-        }
-
-        // 2. Primary Target-Decoy q-value ranked by `discriminant_score`
-        psms.sort_by(|a, b| b.discriminant_score.total_cmp(&a.discriminant_score));
-        let mut targets = 0usize;
-        let mut decoys = 0usize;
-        for psm in psms.iter_mut() {
-            if psm.is_decoy {
-                decoys += 1;
-            } else {
-                targets += 1;
-            }
-            let fdr = (decoys as f64) / (targets.max(1) as f64);
-            psm.q_value = (fdr.min(1.0) * 1e5).round() / 1e5;
-        }
-        let mut min_q = 1.0_f64;
-        for psm in psms.iter_mut().rev() {
-            if psm.q_value < min_q {
-                min_q = psm.q_value;
-            } else {
-                psm.q_value = min_q;
-            }
-        }
-
-        // 3. Independent 2D Decoy-Glycan FDR (`glycan_q_value`, FR-GS-23)
-        let mut decoy_glycan_scores: Vec<f64> = psms
-            .iter()
-            .filter(|p| !p.is_decoy)
-            .map(|p| p.decoy_glycan_score)
-            .collect();
-        let mut target_glycan_scores: Vec<f64> = psms
-            .iter()
-            .filter(|p| !p.is_decoy)
-            .map(|p| p.glycan_score)
-            .collect();
-        if !decoy_glycan_scores.is_empty() && !target_glycan_scores.is_empty() {
-            decoy_glycan_scores.sort_by(|a, b| a.total_cmp(b));
-            target_glycan_scores.sort_by(|a, b| a.total_cmp(b));
-            for psm in psms.iter_mut() {
-                let d_above = decoy_glycan_scores.len()
-                    - decoy_glycan_scores.partition_point(|&s| s < psm.glycan_score);
-                let t_above = (target_glycan_scores.len()
-                    - target_glycan_scores.partition_point(|&s| s < psm.glycan_score))
-                .max(1);
-                let gfdr = ((d_above as f64) / (t_above as f64)).min(1.0);
-                psm.glycan_q_value = (gfdr * 1e5).round() / 1e5;
-            }
-            // FR-GS-28: Enforce monotonic step-up q-value smoothing ordered by glycan_score
-            let mut order: Vec<usize> = (0..psms.len()).collect();
-            order.sort_by(|&a, &b| psms[b].glycan_score.total_cmp(&psms[a].glycan_score));
-            let mut min_gq = 1.0_f64;
-            for &idx in order.iter().rev() {
-                if psms[idx].glycan_q_value < min_gq {
-                    min_gq = psms[idx].glycan_q_value;
-                } else {
-                    psms[idx].glycan_q_value = min_gq;
-                }
-            }
-        }
+        let _ = fdr::compute_q_values_with_audit(psms);
     }
 }
 
@@ -2702,6 +2533,7 @@ mod tests {
                 monoisotope_offset: 0,
                 fragment_tol_used: "20.0ppm".to_string(),
                 sialic_loss_count: 0,
+                hypothesis_class: "closed".to_string(),
             });
         }
         for i in 0..6 {
@@ -2747,6 +2579,7 @@ mod tests {
                 monoisotope_offset: 0,
                 fragment_tol_used: "20.0ppm".to_string(),
                 sialic_loss_count: 0,
+                hypothesis_class: "closed".to_string(),
             });
         }
         RustGlycoSearchEngine::compute_q_values(&mut psms);
