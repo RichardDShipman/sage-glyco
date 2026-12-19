@@ -221,6 +221,12 @@ pub struct GlycanOptions {
     pub tolerance_1_k0: Option<f64>,
     /// Target glycan composition library name or path
     pub library: Option<String>,
+    /// Structured glycan library config (preset, path, sha256, include_entrapment)
+    #[serde(default)]
+    pub glycan_library: Option<sage_core::glycan::library::GlycanLibraryConfig>,
+    /// Enable Workstream E sialic-acid loss hypotheses (composition - k*NeuAc, k=1,2)
+    #[serde(default)]
+    pub allow_sialic_loss: Option<bool>,
 }
 
 impl Default for GlycanOptions {
@@ -236,6 +242,8 @@ impl Default for GlycanOptions {
             fdr_threshold: Some(0.01),
             tolerance_1_k0: Some(0.05),
             library: Some("mammalian_standard".to_string()),
+            glycan_library: None,
+            allow_sialic_loss: Some(false),
         }
     }
 }
@@ -257,6 +265,8 @@ impl From<GlycanOptions> for sage_core::glycan::GlycanSearchParameters {
             fragment_tol_ppm: default.fragment_tol_ppm,
             fragment_tol_da: default.fragment_tol_da,
             library: value.library.unwrap_or(default.library),
+            glycan_library: value.glycan_library.or(default.glycan_library),
+            allow_sialic_loss: value.allow_sialic_loss.unwrap_or(default.allow_sialic_loss),
         };
         if params.min_oxonium_intensity > 0.10 {
             log::warn!("glycan.min_oxonium_intensity is higher than recommended (0.01-0.05)");
