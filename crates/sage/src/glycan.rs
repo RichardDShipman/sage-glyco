@@ -11,8 +11,11 @@ pub mod candidates;
 pub mod composition;
 pub mod fdr;
 pub mod library;
+pub mod localization;
 pub mod open_search;
+pub mod scoring;
 pub mod triage;
+pub use localization::*;
 pub use triage::*;
 
 /// Monoisotopic masses of common monosaccharide building blocks in daltons.
@@ -87,6 +90,16 @@ pub struct GlycanSearchParameters {
     /// Allow truncated N-glycan stubs (`Hex < 3` or `HexNAc < 2`, e.g. EndoH) in NLinked mode
     #[serde(default)]
     pub allow_truncated_n_core: bool,
+    /// Enable Pass-2 open-delta search on unidentified oxonium-positive spectra (Workstream F)
+    #[serde(default)]
+    pub open_delta_search: bool,
+    /// Open-delta search mass window [Da] for Pass-2
+    #[serde(default = "default_open_delta_window_da")]
+    pub open_delta_window_da: f64,
+}
+
+fn default_open_delta_window_da() -> f64 {
+    300.0
 }
 
 fn default_tolerance_1_k0() -> f64 {
@@ -120,21 +133,10 @@ impl Default for GlycanSearchParameters {
             glycan_library: None,
             allow_sialic_loss: false,
             allow_truncated_n_core: false,
+            open_delta_search: false,
+            open_delta_window_da: 300.0,
         }
     }
-}
-
-/// Fucosylation positional isomer class (Arbor Finding 34).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FucosylationIsomer {
-    /// Pure core alpha-1,6-fucose (FUT8) attached to reducing-terminal GlcNAc-1
-    PureCore,
-    /// Pure outer antenna alpha-1,2/1,3/1,4-fucose (FUT1-7/9) on outer galactose/GlcNAc arms
-    PureAntenna,
-    /// Both core and antenna fucose co-occur on the same glycan
-    Dual,
-    /// No fucose or unassigned
-    Unassigned,
 }
 
 /// Representation of an intact N- or O-glycan monosaccharide composition.
@@ -483,24 +485,6 @@ impl GlycanComposition {
     }
 }
 
-/// Assigns fucosylation isomer state based on Y1 vs Y1+Fuc fragmentation and
-/// antenna oxonium ion m/z 512.197 (Arbor Finding 34).
-pub fn assign_fucosylation_isomer(
-    y1_intensity: f32,
-    y1_fuc_intensity: f32,
-    oxonium_512_intensity: f32,
-) -> FucosylationIsomer {
-    let has_core = (y1_fuc_intensity / y1_intensity.max(1.0)) >= 0.05;
-    let has_antenna = oxonium_512_intensity > 0.0;
-
-    match (has_core, has_antenna) {
-        (true, false) => FucosylationIsomer::PureCore,
-        (false, true) => FucosylationIsomer::PureAntenna,
-        (true, true) => FucosylationIsomer::Dual,
-        (false, false) => FucosylationIsomer::Unassigned,
-    }
-}
-
 /// Checks whether a peptide sequence contains the canonical consensus N-glycosylation sequon
 /// `N - [^P] - [S|T|C]`.
 pub fn has_consensus_sequon(seq: &str) -> bool {
@@ -780,6 +764,10 @@ pub struct GlycanPSMRecord {
     #[serde(default)]
     pub matched_fraction: f64,
     #[serde(default)]
+    pub by_matched_fraction: f64,
+    #[serde(default)]
+    pub cz_matched_fraction: f64,
+    #[serde(default)]
     pub glytoucan_accession: String,
 }
 
@@ -1019,7 +1007,7 @@ impl RustGlycoSearchEngine {
 
     /// FR-GS-16: Per-peak m/z-proportional fragment matching: `tol_da = max(0.002, target_mz * frag_ppm * 1e-6)`.
     #[inline]
-    fn max_intensity_in_ppm_window(peaks: &[(f64, f64)], target_mz: f64, frag_ppm: f64) -> f64 {
+    pub(crate) fn max_intensity_in_ppm_window(peaks: &[(f64, f64)], target_mz: f64, frag_ppm: f64) -> f64 {
         let tol_da = (target_mz * frag_ppm * 1e-6).max(0.002);
         Self::max_intensity_in_window(peaks, target_mz, tol_da)
     }
@@ -1043,49 +1031,12 @@ impl RustGlycoSearchEngine {
     #[inline]
     /// Enumerate all candidate glycosylation sites `(0-based index, residue char)` on `seq`.
     pub fn find_all_glycosylation_sites(seq: &str, mode: GlycanMode) -> Vec<(usize, char)> {
-        let bytes = seq.as_bytes();
-        let mut sites = Vec::new();
-        if mode != GlycanMode::OLinked && bytes.len() >= 3 {
-            for i in 0..(bytes.len() - 2) {
-                if bytes[i] == b'N'
-                    && bytes[i + 1] != b'P'
-                    && (bytes[i + 2] == b'S' || bytes[i + 2] == b'T' || bytes[i + 2] == b'C')
-                {
-                    sites.push((i, 'N'));
-                }
-            }
-        }
-        if mode == GlycanMode::OLinked || (mode == GlycanMode::Both && sites.is_empty()) {
-            for (i, &b) in bytes.iter().enumerate() {
-                if b == b'S' || b == b'T' {
-                    sites.push((i, b as char));
-                }
-            }
-        }
-        sites
+        localization::find_all_glycosylation_sites(seq, mode)
     }
 
-    /// Compute stereochemical GlcNAc vs GalNAc oxonium ratio (FR-GS-14):
-    /// `(I(138.0550) + I(168.0655)) / (I(126.0550) + I(144.0655) + 1.0)`.
-    /// Returns `(ratio, classification_label)`.
+    /// Compute stereochemical GlcNAc vs GalNAc oxonium ratio (FR-GS-14).
     pub fn compute_oxonium_isomer_ratio(peaks: &[(f64, f64)], frag_ppm: f64) -> (f64, &'static str) {
-        let i138 = Self::max_intensity_in_ppm_window(peaks, 138.0550, frag_ppm);
-        let i168 = Self::max_intensity_in_ppm_window(peaks, 168.0655, frag_ppm);
-        let i126 = Self::max_intensity_in_ppm_window(peaks, 126.0550, frag_ppm);
-        let i144 = Self::max_intensity_in_ppm_window(peaks, 144.0655, frag_ppm);
-        let total = i138 + i168 + i126 + i144;
-        if total <= 0.0 {
-            return (0.0, "Unassigned");
-        }
-        let ratio = (i138 + i168) / (i126 + i144 + 1.0);
-        let label = if ratio >= 1.5 {
-            "GlcNAc_Dominant"
-        } else if ratio <= 0.8 {
-            "GalNAc_Dominant"
-        } else {
-            "Mixed"
-        };
-        ((ratio * 1000.0).round() / 1000.0, label)
+        localization::compute_oxonium_isomer_ratio(peaks, frag_ppm)
     }
 
     /// Compute unmodified monoisotopic neutral peptide mass (with static Carbamidomethyl Cys).
@@ -1097,7 +1048,7 @@ impl RustGlycoSearchEngine {
     /// Detect variable Methionine oxidation (+15.994915 Da) from `indexed_pep_mass - unmodified_peptide_mass`
     /// and return per-M mass shift (FR-GS-19).
     #[inline]
-    fn ox_met_shift_per_m(seq: &str, indexed_pep_mass: f64) -> f64 {
+    pub(crate) fn ox_met_shift_per_m(seq: &str, indexed_pep_mass: f64) -> f64 {
         if indexed_pep_mass <= 0.0 {
             return 0.0;
         }
@@ -1134,154 +1085,22 @@ impl RustGlycoSearchEngine {
         frag_ppm: f64,
         base_intensity: f64,
         charge: u8,
-        _is_decoy: bool,
+        is_decoy: bool,
         site_index: usize,
         include_hex_hexnac: bool,
         indexed_pep_mass: f64,
     ) -> (f64, usize) {
-        let bytes = seq.as_bytes();
-        let n = bytes.len();
-        if n < 4 {
-            return (0.0, 0);
-        }
-        let proton = 1.00727646677;
-        let h2o = 18.010564684;
-        let ox_m = Self::ox_met_shift_per_m(seq, indexed_pep_mass);
-        // Unshifted decoy backbone series so reversed-sequon decoys compete fairly on real peaks (R1)
-        let decoy_shift = 0.0;
-        let mut score = 0.0;
-        let mut matched = 0usize;
-        let mut b_hits = vec![false; n];
-        let mut y_hits = vec![false; n];
-
-        // Prefix b-ions (b1 .. b_{n-1}) and b+HexNAc covering site_index
-        let mut prefix_mass = decoy_shift;
-        let mut b_run = 0usize;
-        let mut max_b_run = 0usize;
-        for (idx, &aa) in bytes[..n - 1].iter().enumerate() {
-            prefix_mass += Self::aa_residue_mass(aa) + if aa == b'M' { ox_m } else { 0.0 };
-            let mut b_hit_here = false;
-            if prefix_mass > 150.0 {
-                let b_mz = prefix_mass + proton;
-                let inten = Self::max_intensity_in_ppm_window(peaks, b_mz, frag_ppm);
-                if inten > 0.0 {
-                    matched += 1;
-                    b_hit_here = true;
-                    score += 8.0 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
-                }
-                if charge >= 3 && prefix_mass > 320.0 {
-                    let b2_mz = (prefix_mass + 2.0 * proton) * 0.5;
-                    let inten2 = Self::max_intensity_in_ppm_window(peaks, b2_mz, frag_ppm);
-                    if inten2 > 0.0 {
-                        matched += 1;
-                        b_hit_here = true;
-                        score += 6.0 * (1.0 + (inten2 / base_intensity * 100.0).ln_1p());
-                    }
-                }
-            }
-            if b_hit_here {
-                b_hits[idx] = true;
-                b_run += 1;
-                max_b_run = max_b_run.max(b_run);
-            } else {
-                b_run = 0;
-            }
-            // Check b_i + HexNAc when fragment spans the glycosite (idx >= site_index)
-            if idx >= site_index {
-                let b_hexnac_mass = prefix_mass + HEXNAC_MASS;
-                if b_hexnac_mass > 250.0 {
-                    let bh_mz = b_hexnac_mass + proton;
-                    let inten_h = Self::max_intensity_in_ppm_window(peaks, bh_mz, frag_ppm);
-                    if inten_h > 0.0 {
-                        matched += 1;
-                        score += 11.0 * (1.0 + (inten_h / base_intensity * 100.0).ln_1p());
-                    }
-                }
-                if include_hex_hexnac {
-                    let b_core1_mz = prefix_mass + HEXNAC_MASS + HEX_MASS + proton;
-                    let inten_c1 = Self::max_intensity_in_ppm_window(peaks, b_core1_mz, frag_ppm);
-                    if inten_c1 > 0.0 {
-                        matched += 1;
-                        score += 12.0 * (1.0 + (inten_c1 / base_intensity * 100.0).ln_1p());
-                    }
-                }
-            }
-        }
-
-        // Suffix y-ions (y1 .. y_{n-1}) and y+HexNAc covering site_index
-        let mut suffix_mass = h2o + decoy_shift;
-        let mut y_run = 0usize;
-        let mut max_y_run = 0usize;
-        for (rev_idx, &aa) in bytes[1..].iter().rev().enumerate() {
-            let orig_idx = n - 1 - rev_idx;
-            suffix_mass += Self::aa_residue_mass(aa) + if aa == b'M' { ox_m } else { 0.0 };
-            let mut y_hit_here = false;
-            if suffix_mass > 170.0 {
-                let y_mz = suffix_mass + proton;
-                let inten = Self::max_intensity_in_ppm_window(peaks, y_mz, frag_ppm);
-                if inten > 0.0 {
-                    matched += 1;
-                    y_hit_here = true;
-                    score += 9.5 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
-                }
-                if charge >= 3 && suffix_mass > 340.0 {
-                    let y2_mz = (suffix_mass + 2.0 * proton) * 0.5;
-                    let inten2 = Self::max_intensity_in_ppm_window(peaks, y2_mz, frag_ppm);
-                    if inten2 > 0.0 {
-                        matched += 1;
-                        y_hit_here = true;
-                        score += 7.0 * (1.0 + (inten2 / base_intensity * 100.0).ln_1p());
-                    }
-                }
-            }
-            if y_hit_here {
-                y_hits[orig_idx] = true;
-                y_run += 1;
-                max_y_run = max_y_run.max(y_run);
-            } else {
-                y_run = 0;
-            }
-            // Check y_j + HexNAc when suffix spans the glycosite (orig_idx <= site_index)
-            if orig_idx <= site_index {
-                let y_hexnac_mass = suffix_mass + HEXNAC_MASS;
-                if y_hexnac_mass > 250.0 {
-                    let yh_mz = y_hexnac_mass + proton;
-                    let inten_h = Self::max_intensity_in_ppm_window(peaks, yh_mz, frag_ppm);
-                    if inten_h > 0.0 {
-                        matched += 1;
-                        score += 12.0 * (1.0 + (inten_h / base_intensity * 100.0).ln_1p());
-                    }
-                }
-                if include_hex_hexnac {
-                    let y_core1_mz = suffix_mass + HEXNAC_MASS + HEX_MASS + proton;
-                    let inten_c1 = Self::max_intensity_in_ppm_window(peaks, y_core1_mz, frag_ppm);
-                    if inten_c1 > 0.0 {
-                        matched += 1;
-                        score += 13.0 * (1.0 + (inten_c1 / base_intensity * 100.0).ln_1p());
-                    }
-                }
-            }
-        }
-
-        let longest_run = max_b_run.max(max_y_run);
-        if longest_run >= 2 {
-            score += 18.0 * (longest_run as f64);
-        }
-        let mut comp_pairs = 0usize;
-        for i in 0..(n - 1) {
-            if b_hits[i] && y_hits[i + 1] {
-                comp_pairs += 1;
-            }
-        }
-        if comp_pairs > 0 {
-            score += 6.0 * (comp_pairs as f64);
-        }
-        // Sage-style bounded hyperscore factorial bonus for balanced b & y ladders
-        let b_cnt = b_hits.iter().filter(|&&h| h).count().min(12);
-        let y_cnt = y_hits.iter().filter(|&&h| h).count().min(12);
-        let ln_fact = |k: usize| -> f64 { (2..=k).map(|x| (x as f64).ln()).sum() };
-        score += 3.5 * (ln_fact(b_cnt) + ln_fact(y_cnt));
-        (score, matched)
+        scoring::score_backbone_by_ions(
+            seq,
+            peaks,
+            frag_ppm,
+            base_intensity,
+            charge,
+            is_decoy,
+            site_index,
+            include_hex_hexnac,
+            indexed_pep_mass,
+        )
     }
 
     /// Compute site-specific localization score, posterior probability, and O-Pair-style Level (FR-GS-13).
@@ -1297,216 +1116,21 @@ impl RustGlycoSearchEngine {
         charge: u8,
         fallback_site: usize,
     ) -> (String, f64, String, usize) {
-        let sites = Self::find_all_glycosylation_sites(seq, mode);
-        if sites.is_empty() {
-            let bytes = seq.as_bytes();
-            let ch = bytes.get(fallback_site).map(|&b| b as char).unwrap_or('N');
-            return (format!("{}{}", ch, fallback_site + 1), 1.0, "Level1".to_string(), fallback_site);
-        }
-        if sites.len() == 1 {
-            let (idx, ch) = sites[0];
-            return (format!("{}{}", ch, idx + 1), 1.0, "Level1".to_string(), idx);
-        }
-
-        let bytes = seq.as_bytes();
-        let n = bytes.len();
-        let proton = 1.00727646677;
-        let h2o = 18.010564684;
-
-        // FR-GS-26: Pairwise (s_a, s_b) localization for di-O-glycopeptides (hexnac >= 2)
-        if mode != GlycanMode::NLinked && glycan.hexnac >= 2 && sites.len() >= 2 {
-            let mut pair_list: Vec<((usize, char), (usize, char))> = Vec::new();
-            let mut pair_scores: Vec<(f64, usize)> = Vec::new();
-            for a in 0..sites.len() {
-                for b in (a + 1)..sites.len() {
-                    let (sa_idx, sa_ch) = sites[a];
-                    let (sb_idx, sb_ch) = sites[b];
-                    let mut p_score = 0.0_f64;
-                    let mut p_ions = 0usize;
-
-                    let mut prefix_mass = 0.0;
-                    for (idx, &aa) in bytes[..n.saturating_sub(1)].iter().enumerate() {
-                        prefix_mass += Self::aa_residue_mass(aa);
-                        let n_hexnac = if idx >= sb_idx {
-                            2.0
-                        } else if idx >= sa_idx {
-                            1.0
-                        } else {
-                            0.0
-                        };
-                        if n_hexnac > 0.0 {
-                            let bh_mz = prefix_mass + n_hexnac * HEXNAC_MASS + proton;
-                            let inten = Self::max_intensity_in_ppm_window(peaks, bh_mz, frag_ppm);
-                            if inten > 0.0 {
-                                p_ions += 1;
-                                p_score += 9.0 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
-                            }
-                        }
-                    }
-
-                    let mut suffix_mass = h2o;
-                    for (rev_idx, &aa) in bytes[1..].iter().rev().enumerate() {
-                        let orig_idx = n - 1 - rev_idx;
-                        suffix_mass += Self::aa_residue_mass(aa);
-                        let n_hexnac = if orig_idx <= sa_idx {
-                            2.0
-                        } else if orig_idx <= sb_idx {
-                            1.0
-                        } else {
-                            0.0
-                        };
-                        if n_hexnac > 0.0 {
-                            let yh_mz = suffix_mass + n_hexnac * HEXNAC_MASS + proton;
-                            let inten = Self::max_intensity_in_ppm_window(peaks, yh_mz, frag_ppm);
-                            if inten > 0.0 {
-                                p_ions += 1;
-                                p_score += 9.0 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
-                            }
-                        }
-                    }
-
-                    pair_list.push(((sa_idx, sa_ch), (sb_idx, sb_ch)));
-                    pair_scores.push((p_score, p_ions));
-                }
-            }
-
-            if !pair_list.is_empty() {
-                let beta = 0.25_f64;
-                let max_s = pair_scores.iter().map(|x| x.0).fold(f64::NEG_INFINITY, f64::max);
-                let exps: Vec<f64> = pair_scores.iter().map(|x| (beta * (x.0 - max_s)).exp()).collect();
-                let sum_exp: f64 = exps.iter().sum::<f64>().max(1e-12);
-
-                let mut best_k = 0usize;
-                let mut best_prob = 0.0_f64;
-                for (k, &e) in exps.iter().enumerate() {
-                    let p = e / sum_exp;
-                    if p > best_prob {
-                        best_prob = p;
-                        best_k = k;
-                    }
-                }
-                let ((sa_idx, sa_ch), (sb_idx, sb_ch)) = pair_list[best_k];
-                let best_ions = pair_scores[best_k].1;
-                let level = if best_prob >= 0.75 && best_ions >= 1 {
-                    "Level1"
-                } else if best_prob >= 0.50 {
-                    "Level2"
-                } else {
-                    "Level3"
-                };
-                return (
-                    format!("{}{},{}{}", sa_ch, sa_idx + 1, sb_ch, sb_idx + 1),
-                    (best_prob * 1000.0).round() / 1000.0,
-                    level.to_string(),
-                    sa_idx,
-                );
-            }
-        }
-
-        let is_etd_like = matches!(
+        localization::localize_glycosite(
+            seq,
+            mode,
             active_mode,
-            DissociationMode::Ethcd | DissociationMode::Etd | DissociationMode::AiEtd
-        );
-
-        let mut site_scores: Vec<(f64, usize)> = Vec::with_capacity(sites.len());
-        for &(s_idx, _) in &sites {
-            let mut s_score = 0.0_f64;
-            let mut s_ions = 0usize;
-
-            if is_etd_like {
-                let cz_frags = glycan.theoretical_cz_glyco_ions(seq, s_idx);
-                for frag in &cz_frags {
-                    let inten = Self::max_intensity_in_ppm_window(peaks, frag.mz, frag_ppm);
-                    if inten > 0.0 {
-                        s_ions += 1;
-                        s_score += 10.0 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
-                    }
-                }
-            }
-
-            // Score b+HexNAc / y+HexNAc site-retaining fragments
-            let mut prefix_mass = 0.0;
-            for (idx, &aa) in bytes[..n.saturating_sub(1)].iter().enumerate() {
-                prefix_mass += Self::aa_residue_mass(aa);
-                if idx >= s_idx {
-                    let bh_mz = prefix_mass + HEXNAC_MASS + proton;
-                    let inten = Self::max_intensity_in_ppm_window(peaks, bh_mz, frag_ppm);
-                    if inten > 0.0 {
-                        s_ions += 1;
-                        s_score += 8.0 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
-                    }
-                    if charge >= 3 {
-                        let bh2_mz = (prefix_mass + HEXNAC_MASS + 2.0 * proton) * 0.5;
-                        let inten2 = Self::max_intensity_in_ppm_window(peaks, bh2_mz, frag_ppm);
-                        if inten2 > 0.0 {
-                            s_ions += 1;
-                            s_score += 6.0 * (1.0 + (inten2 / base_intensity * 100.0).ln_1p());
-                        }
-                    }
-                }
-            }
-
-            let mut suffix_mass = h2o;
-            for (rev_idx, &aa) in bytes[1..].iter().rev().enumerate() {
-                let orig_idx = n - 1 - rev_idx;
-                suffix_mass += Self::aa_residue_mass(aa);
-                if orig_idx <= s_idx {
-                    let yh_mz = suffix_mass + HEXNAC_MASS + proton;
-                    let inten = Self::max_intensity_in_ppm_window(peaks, yh_mz, frag_ppm);
-                    if inten > 0.0 {
-                        s_ions += 1;
-                        s_score += 8.0 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
-                    }
-                    if charge >= 3 {
-                        let yh2_mz = (suffix_mass + HEXNAC_MASS + 2.0 * proton) * 0.5;
-                        let inten2 = Self::max_intensity_in_ppm_window(peaks, yh2_mz, frag_ppm);
-                        if inten2 > 0.0 {
-                            s_ions += 1;
-                            s_score += 6.0 * (1.0 + (inten2 / base_intensity * 100.0).ln_1p());
-                        }
-                    }
-                }
-            }
-
-            site_scores.push((s_score, s_ions));
-        }
-
-        // Softmax posterior probability with beta = 0.25
-        let beta = 0.25_f64;
-        let max_s = site_scores.iter().map(|x| x.0).fold(f64::NEG_INFINITY, f64::max);
-        let exps: Vec<f64> = site_scores.iter().map(|x| (beta * (x.0 - max_s)).exp()).collect();
-        let sum_exp: f64 = exps.iter().sum::<f64>().max(1e-12);
-
-        let mut best_k = 0usize;
-        let mut best_prob = 0.0_f64;
-        for (k, &e) in exps.iter().enumerate() {
-            let p = e / sum_exp;
-            if p > best_prob {
-                best_prob = p;
-                best_k = k;
-            }
-        }
-
-        let (best_idx, best_ch) = sites[best_k];
-        let best_ions = site_scores[best_k].1;
-        let level = if best_prob >= 0.75 && best_ions >= 1 {
-            "Level1"
-        } else if best_prob >= 0.50 {
-            "Level2"
-        } else {
-            "Level3"
-        };
-
-        (
-            format!("{}{}", best_ch, best_idx + 1),
-            (best_prob * 1000.0).round() / 1000.0,
-            level.to_string(),
-            best_idx,
+            glycan,
+            peaks,
+            frag_ppm,
+            base_intensity,
+            charge,
+            fallback_site,
         )
     }
 
     #[inline]
-    fn aa_residue_mass(aa: u8) -> f64 {
+    pub(crate) fn aa_residue_mass(aa: u8) -> f64 {
         match aa {
             b'A' => 71.037114,
             b'R' => 156.101111,
@@ -2052,6 +1676,8 @@ impl RustGlycoSearchEngine {
                         };
                         let max_backbone_ions = (4.0 * (pep.sequence.len().max(6) as f64 - 1.0)).max(4.0);
                         let matched_fraction = ((backbone_matched as f64) / max_backbone_ions).min(1.0);
+                        let by_matched_fraction = ((by_matched as f64) / max_backbone_ions).min(1.0);
+                        let cz_matched_fraction = ((cz_matched as f64) / max_backbone_ions).min(1.0);
                         let ethcd_scale = if active_mode == DissociationMode::Ethcd { 0.85 } else { 1.0 };
                         let peptide_comp_score = (((by_score + cz_score) * ethcd_scale) + 12.0 * (backbone_matched as f64) * ethcd_scale) / len_norm
                             + 40.0 * matched_fraction;
@@ -2235,6 +1861,8 @@ impl RustGlycoSearchEngine {
                                     "closed".to_string()
                                 },
                                 matched_fraction: (matched_fraction * 1000.0).round() / 1000.0,
+                                by_matched_fraction: (by_matched_fraction * 1000.0).round() / 1000.0,
+                                cz_matched_fraction: (cz_matched_fraction * 1000.0).round() / 1000.0,
                                 glytoucan_accession: self
                                     .glytoucan_map
                                     .get(glycan_str)
@@ -2643,6 +2271,8 @@ mod tests {
                 sialic_loss_count: 0,
                 hypothesis_class: "closed".to_string(),
                 matched_fraction: 0.5,
+                by_matched_fraction: 0.5,
+                cz_matched_fraction: 0.0,
                 glytoucan_accession: String::new(),
             });
         }
@@ -2691,6 +2321,8 @@ mod tests {
                 sialic_loss_count: 0,
                 hypothesis_class: "closed".to_string(),
                 matched_fraction: 0.5,
+                by_matched_fraction: 0.5,
+                cz_matched_fraction: 0.0,
                 glytoucan_accession: String::new(),
             });
         }
@@ -2791,6 +2423,15 @@ mod tests {
         let entrapment_count = lib.iter().filter(|e| e.4 == GlycanRole::Entrapment).count();
         assert_eq!(target_count, 2);
         assert_eq!(entrapment_count, 1);
+    }
+
+    #[test]
+    fn test_sialylated_o_glyco_cz_ions() {
+        let g = GlycanComposition::new(1, 1, 0, 1); // Hex(1)HexNAc(1)NeuAc(1) sialyl-Core1
+        let frags = g.theoretical_cz_glyco_ions("TTVTPTPTG", 2);
+        let has_glyco_c = frags.iter().any(|f| f.kind == GlycopeptideFragmentKind::RadicalCWithGlycan);
+        let has_glyco_z = frags.iter().any(|f| f.kind == GlycopeptideFragmentKind::RadicalZWithGlycan);
+        assert!(has_glyco_c && has_glyco_z, "Expected sialylated O-glyco c/z ions");
     }
 
     #[test]

@@ -230,6 +230,12 @@ pub struct GlycanOptions {
     /// Allow truncated N-glycan stubs (`Hex < 3` or `HexNAc < 2`) in NLinked mode
     #[serde(default)]
     pub allow_truncated_n_core: Option<bool>,
+    /// Enable Pass-2 open-delta search on unidentified oxonium-positive spectra
+    #[serde(default)]
+    pub open_delta_search: Option<bool>,
+    /// Open-delta search mass window [Da]
+    #[serde(default)]
+    pub open_delta_window_da: Option<f64>,
 }
 
 impl Default for GlycanOptions {
@@ -248,6 +254,8 @@ impl Default for GlycanOptions {
             glycan_library: None,
             allow_sialic_loss: Some(false),
             allow_truncated_n_core: Some(false),
+            open_delta_search: Some(false),
+            open_delta_window_da: Some(300.0),
         }
     }
 }
@@ -272,6 +280,8 @@ impl From<GlycanOptions> for sage_core::glycan::GlycanSearchParameters {
             glycan_library: value.glycan_library.or(default.glycan_library),
             allow_sialic_loss: value.allow_sialic_loss.unwrap_or(default.allow_sialic_loss),
             allow_truncated_n_core: value.allow_truncated_n_core.unwrap_or(default.allow_truncated_n_core),
+            open_delta_search: value.open_delta_search.unwrap_or(default.open_delta_search),
+            open_delta_window_da: value.open_delta_window_da.unwrap_or(default.open_delta_window_da),
         };
         if params.min_oxonium_intensity > 0.10 {
             log::warn!("glycan.min_oxonium_intensity is higher than recommended (0.01-0.05)");

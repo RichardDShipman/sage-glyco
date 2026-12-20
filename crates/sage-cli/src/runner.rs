@@ -1898,6 +1898,7 @@ impl Runner {
         let mut total_ms2_scans = 0usize;
         let mut oxonium_positive_scans = 0usize;
         let mut all_psms: Vec<sage_core::glycan::GlycanPSMRecord> = Vec::new();
+        let mut all_open_psms: Vec<sage_core::glycan::GlycanPSMRecord> = Vec::new();
 
         let batch_size = parallel.max(1);
         for (chunk_idx, chunk) in self.parameters.mzml_paths.chunks(batch_size).enumerate() {
@@ -1907,20 +1908,54 @@ impl Runner {
             let ms2_count = msn_spectra.iter().filter(|s| s.level == 2).count();
             total_ms2_scans += ms2_count;
 
-            let chunk_results: Vec<(bool, Option<sage_core::glycan::GlycanPSMRecord>)> = msn_spectra
+            let chunk_results: Vec<(bool, Option<sage_core::glycan::GlycanPSMRecord>, Option<sage_core::glycan::GlycanPSMRecord>)> = msn_spectra
                 .par_iter()
                 .map(|spec| {
                     let fname = filenames
                         .get(spec.file_id)
                         .map(|s| s.as_str())
                         .unwrap_or("unknown.mzML");
-                    glyco_engine.search_spectrum(spec, fname)
+                    let (is_ox, psm_opt) = glyco_engine.search_spectrum(spec, fname);
+                    let open_opt = if is_ox && psm_opt.is_none() && glycan_params.open_delta_search {
+                        if let Some(prec) = spec.precursors.first() {
+                            let mut peaks: Vec<(f64, f64)> = Vec::with_capacity(spec.masses.len());
+                            let mut base_int = 0.0_f64;
+                            for i in 0..spec.masses.len() {
+                                let inten = spec.intensities[i] as f64;
+                                if inten > base_int {
+                                    base_int = inten;
+                                }
+                                peaks.push((spec.peak_mz(i) as f64, inten));
+                            }
+                            peaks.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                            sage_core::glycan::open_search::search_spectrum_open_pass2(
+                                &glyco_engine,
+                                &peaks,
+                                base_int,
+                                prec.mz as f64,
+                                prec.charge.unwrap_or(2).max(1),
+                                2,
+                                &spec.id,
+                                fname,
+                                spec.scan_start_time,
+                                glycan_params.open_delta_window_da,
+                            )
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    (is_ox, psm_opt, open_opt)
                 })
                 .collect();
 
-            for (is_ox, psm_opt) in chunk_results {
+            for (is_ox, psm_opt, open_opt) in chunk_results {
                 if is_ox {
                     oxonium_positive_scans += 1;
+                }
+                if let Some(open_psm) = open_opt {
+                    all_open_psms.push(open_psm);
                 }
                 if let Some(mut psm) = psm_opt {
                     // FR-GS-25 / FR-GS-29: Multi-scan trapezoidal MS1 XIC integration (M and M+1 isotopologues within ±0.5 min)
@@ -1981,10 +2016,23 @@ impl Runner {
 
         // Retain target PSMs passing configured joint 2D FDR (peptide q_value AND glycan_q_value)
         let fdr_gate = glycan_params.fdr_threshold;
-        let target_psms: Vec<sage_core::glycan::GlycanPSMRecord> = all_psms
+        let mut target_psms: Vec<sage_core::glycan::GlycanPSMRecord> = all_psms
             .into_iter()
             .filter(|p| !p.is_decoy && p.q_value <= fdr_gate && p.glycan_q_value <= fdr_gate)
             .collect();
+        if !all_open_psms.is_empty() {
+            let open_rep = sage_core::glycan::open_search::compute_open_q_values(&mut all_open_psms);
+            info!(
+                "Pass-2 open-delta: {} candidates, {} passing 1% separate FDR",
+                open_rep.pass2_candidates,
+                open_rep.pass2_1pct_fdr
+            );
+            for p in all_open_psms {
+                if !p.is_decoy && p.q_value <= fdr_gate {
+                    target_psms.push(p);
+                }
+            }
+        }
 
         info!(
             "discovered {} intact glycopeptide PSMs (oxonium-positive scans: {} / {})",

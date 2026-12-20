@@ -33,6 +33,8 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
             "delta_score".to_string(),
             "y_vote_count".to_string(),
             "matched_fraction".to_string(),
+            "by_matched_fraction".to_string(),
+            "cz_matched_fraction".to_string(),
         ],
         ..Default::default()
     };
@@ -64,7 +66,7 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
             let sigma = (devs[devs.len() / 2] * 1.4826).clamp(2.5, 6.0);
             (ppm_offset, sigma)
         };
-        let raw_feat = |p: &GlycanPSMRecord| -> [f64; 7] {
+        let raw_feat = |p: &GlycanPSMRecord| -> [f64; 9] {
             [
                 p.score,
                 p.peptide_score,
@@ -73,33 +75,35 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
                 p.delta_score,
                 p.y_vote_count as f64,
                 p.matched_fraction,
+                p.by_matched_fraction,
+                p.cz_matched_fraction,
             ]
         };
         let n_all = psms.len() as f64;
-        let mut g_sum = [0.0_f64; 7];
+        let mut g_sum = [0.0_f64; 9];
         for p in psms.iter() {
             let r = raw_feat(p);
-            for i in 0..7 {
+            for i in 0..9 {
                 g_sum[i] += r[i];
             }
         }
-        let mut g_mean = [0.0_f64; 7];
-        for i in 0..7 {
+        let mut g_mean = [0.0_f64; 9];
+        for i in 0..9 {
             g_mean[i] = g_sum[i] / n_all;
         }
-        let mut g_var = [0.0_f64; 7];
+        let mut g_var = [0.0_f64; 9];
         for p in psms.iter() {
             let r = raw_feat(p);
-            for i in 0..7 {
+            for i in 0..9 {
                 let d = r[i] - g_mean[i];
                 g_var[i] += d * d;
             }
         }
-        let mut g_std = [1.0_f64; 7];
-        for i in 0..7 {
+        let mut g_std = [1.0_f64; 9];
+        for i in 0..9 {
             g_std[i] = ((g_var[i] / n_all) + 1e-6).sqrt();
         }
-        let feat = |p: &GlycanPSMRecord| -> [f64; 7] {
+        let feat = |p: &GlycanPSMRecord| -> [f64; 9] {
             let r = raw_feat(p);
             [
                 (r[0] - g_mean[0]) / g_std[0],
@@ -109,6 +113,8 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
                 (r[4] - g_mean[4]) / g_std[4],
                 (r[5] - g_mean[5]) / g_std[5],
                 (r[6] - g_mean[6]) / g_std[6],
+                (r[7] - g_mean[7]) / g_std[7],
+                (r[8] - g_mean[8]) / g_std[8],
             ]
         };
         // Two-pass Percolator-style positive set: targets above 98th-pct decoy (capped at top 12.5%)
@@ -129,19 +135,19 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
             f64::NEG_INFINITY
         };
 
-        let fit_lda = |items: &[GlycanPSMRecord], is_pos: &dyn Fn(&GlycanPSMRecord) -> bool| -> Option<[f64; 7]> {
-            let mut sum_t = [0.0_f64; 7];
-            let mut sum_d = [0.0_f64; 7];
+        let fit_lda = |items: &[GlycanPSMRecord], is_pos: &dyn Fn(&GlycanPSMRecord) -> bool| -> Option<[f64; 9]> {
+            let mut sum_t = [0.0_f64; 9];
+            let mut sum_d = [0.0_f64; 9];
             let mut n_t_pos = 0usize;
             for p in items.iter() {
                 let f = feat(p);
                 if p.is_decoy {
-                    for i in 0..7 {
+                    for i in 0..9 {
                         sum_d[i] += f[i];
                     }
                 } else if is_pos(p) {
                     n_t_pos += 1;
-                    for i in 0..7 {
+                    for i in 0..9 {
                         sum_t[i] += f[i];
                     }
                 }
@@ -150,31 +156,31 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
                 return None;
             }
             let n_t_eff = n_t_pos.max(1);
-            let mut mu_t = [0.0_f64; 7];
-            let mut mu_d = [0.0_f64; 7];
-            for i in 0..7 {
+            let mut mu_t = [0.0_f64; 9];
+            let mut mu_d = [0.0_f64; 9];
+            for i in 0..9 {
                 mu_t[i] = sum_t[i] / (n_t_eff as f64);
                 mu_d[i] = sum_d[i] / (n_d as f64);
             }
-            let mut var_t = [0.0_f64; 7];
-            let mut var_d = [0.0_f64; 7];
+            let mut var_t = [0.0_f64; 9];
+            let mut var_d = [0.0_f64; 9];
             for p in items.iter() {
                 let f = feat(p);
                 if p.is_decoy {
-                    for i in 0..7 {
+                    for i in 0..9 {
                         let d = f[i] - mu_d[i];
                         var_d[i] += d * d;
                     }
                 } else if is_pos(p) {
-                    for i in 0..7 {
+                    for i in 0..9 {
                         let d = f[i] - mu_t[i];
                         var_t[i] += d * d;
                     }
                 }
             }
-            let mut w = [0.0_f64; 7];
+            let mut w = [0.0_f64; 9];
             let mut norm2 = 0.0_f64;
-            for i in 0..7 {
+            for i in 0..9 {
                 let vt = var_t[i] / (n_t_eff as f64);
                 let vd = var_d[i] / (n_d as f64);
                 let raw = ((mu_t[i] - mu_d[i]) / (vt + vd + 1.0)).max(0.0);
@@ -183,7 +189,7 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
             }
             let norm = norm2.sqrt();
             if norm > 1e-9 {
-                for i in 0..7 {
+                for i in 0..9 {
                     w[i] /= norm;
                 }
                 Some(w)
@@ -198,7 +204,7 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
             let ds_alpha = if n_t_pos_init >= 60 { 0.25 } else { 0.70 };
             for p in psms.iter_mut() {
                 let f = feat(p);
-                let lda_z: f64 = (0..7).map(|i| w[i] * f[i]).sum();
+                let lda_z: f64 = (0..9).map(|i| w[i] * f[i]).sum();
                 let ds = ds_alpha * f[0] + (1.0 - ds_alpha) * lda_z;
                 p.discriminant_score = (ds * 100.0).round() / 100.0;
             }
@@ -237,7 +243,7 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
                         let ds_alpha2 = if pos_ids.len() >= 30 { 0.20 } else { 0.60 };
                         for p in psms.iter_mut() {
                             let f = feat(p);
-                            let lda_z: f64 = (0..7).map(|i| w[i] * f[i]).sum();
+                            let lda_z: f64 = (0..9).map(|i| w[i] * f[i]).sum();
                             let ds = ds_alpha2 * f[0] + (1.0 - ds_alpha2) * lda_z;
                             p.discriminant_score = (ds * 100.0).round() / 100.0;
                         }

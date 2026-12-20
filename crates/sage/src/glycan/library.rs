@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{GlycanComposition, GlycanMode, GlycanRole, GlycanSearchParameters, HUMAN_SERUM_TSV};
 
+const PRESET_TIER_GLYTOUCAN_TSV: &str = include_str!("../../data/preset_tier_glytoucan.tsv");
+
 /// Definition level for a glycan entry (never upgraded silently).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -550,14 +552,19 @@ pub fn resolve_library(
                 });
             }
         }
-    } else if preset == "combinatorial_grid" || preset == "mammalian_standard" || preset == "plant" {
+    } else if preset == "combinatorial_grid" || preset == "mammalian_standard" || preset == "mammalian" || preset == "plant" || preset == "viral" {
         let max_xyl = if preset == "plant" { 1 } else { 0 };
+        let max_hex = if preset == "viral" { 11 } else { 12 };
+        let max_hexnac = if preset == "viral" { 7 } else { 8 };
+        let max_dhex = if preset == "viral" { 3 } else { 4 };
+        let max_neuac = if preset == "viral" { 3 } else { 4 };
+        let max_neugc = if preset == "viral" { 0 } else { 2 };
         if params.mode == GlycanMode::NLinked || params.mode == GlycanMode::Both {
-            for hex in 3..=12 {
-                for hexnac in 2..=8 {
-                    for dhex in 0..=4 {
-                        for neuac in 0..=4 {
-                            for neugc in 0..=2 {
+            for hex in 3..=max_hex {
+                for hexnac in 2..=max_hexnac {
+                    for dhex in 0..=max_dhex {
+                        for neuac in 0..=max_neuac {
+                            for neugc in 0..=max_neugc {
                                 for xyl in 0..=max_xyl {
                                     if hex < 3 || hexnac < 2 || hexnac > hex + 4 || dhex > hexnac + 1 {
                                         continue;
@@ -616,6 +623,21 @@ pub fn resolve_library(
         return Err(GlycanLibraryError::EmptyAfterFilter {
             source_name: preset,
         });
+    }
+    // Stamp composition-level GlyTouCan accessions from GNOme lookup table
+    let mut gtc_map: HashMap<&str, &str> = HashMap::new();
+    for line in PRESET_TIER_GLYTOUCAN_TSV.lines().skip(1) {
+        let mut cols = line.split('\t');
+        if let (Some(comp), Some(ac)) = (cols.next(), cols.next()) {
+            gtc_map.insert(comp.trim(), ac.trim());
+        }
+    }
+    for e in &mut entries {
+        if e.glytoucan.is_empty() {
+            if let Some(&ac) = gtc_map.get(e.verbose.as_str()) {
+                e.glytoucan = ac.to_string();
+            }
+        }
     }
     entries.sort_by(|a, b| a.mass.total_cmp(&b.mass));
     let curated = preset != "combinatorial_grid" && preset != "mammalian_standard";
