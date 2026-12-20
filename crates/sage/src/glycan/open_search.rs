@@ -183,6 +183,7 @@ pub fn search_spectrum_open_pass2(
                         sialic_loss_count: 0,
                         hypothesis_class: "open".to_string(),
                         matched_fraction: 0.0,
+                        glytoucan_accession: String::new(),
                     });
                 }
             }

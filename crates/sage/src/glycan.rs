@@ -907,6 +907,8 @@ pub struct GlycanPSMRecord {
     pub hypothesis_class: String,
     #[serde(default)]
     pub matched_fraction: f64,
+    #[serde(default)]
+    pub glytoucan_accession: String,
 }
 
 impl GlycanComposition {
@@ -963,6 +965,8 @@ pub struct RustGlycoSearchEngine {
     pub peptides: Vec<IndexedGlycoPeptide>,
     #[allow(dead_code)]
     pub y_index: candidates::YComplementaryIndex,
+    #[allow(dead_code)]
+    pub glytoucan_map: std::collections::HashMap<String, String>,
 }
 
 impl RustGlycoSearchEngine {
@@ -972,6 +976,14 @@ impl RustGlycoSearchEngine {
         db: &crate::database::IndexedDatabase,
     ) -> Result<Self, String> {
         let glycans = Self::generate_glycan_library_strict(&params)?;
+        let mut glytoucan_map = std::collections::HashMap::new();
+        if let Ok((lib_entries, _)) = library::resolve_library(&params) {
+            for e in lib_entries {
+                if !e.glytoucan.is_empty() {
+                    glytoucan_map.entry(e.verbose).or_insert(e.glytoucan);
+                }
+            }
+        }
         let mut cterm_nk_nr_sequons: std::collections::HashSet<(bool, Vec<u8>)> =
             std::collections::HashSet::new();
         if params.mode != GlycanMode::OLinked {
@@ -1051,6 +1063,7 @@ impl RustGlycoSearchEngine {
             glycans,
             peptides,
             y_index,
+            glytoucan_map,
         })
     }
 
@@ -1266,6 +1279,8 @@ impl RustGlycoSearchEngine {
         let decoy_shift = 0.0;
         let mut score = 0.0;
         let mut matched = 0usize;
+        let mut b_hits = vec![false; n];
+        let mut y_hits = vec![false; n];
 
         // Prefix b-ions (b1 .. b_{n-1}) and b+HexNAc covering site_index
         let mut prefix_mass = decoy_shift;
@@ -1293,6 +1308,7 @@ impl RustGlycoSearchEngine {
                 }
             }
             if b_hit_here {
+                b_hits[idx] = true;
                 b_run += 1;
                 max_b_run = max_b_run.max(b_run);
             } else {
@@ -1347,6 +1363,7 @@ impl RustGlycoSearchEngine {
                 }
             }
             if y_hit_here {
+                y_hits[orig_idx] = true;
                 y_run += 1;
                 max_y_run = max_y_run.max(y_run);
             } else {
@@ -1378,6 +1395,20 @@ impl RustGlycoSearchEngine {
         if longest_run >= 2 {
             score += 18.0 * (longest_run as f64);
         }
+        let mut comp_pairs = 0usize;
+        for i in 0..(n - 1) {
+            if b_hits[i] && y_hits[i + 1] {
+                comp_pairs += 1;
+            }
+        }
+        if comp_pairs > 0 {
+            score += 6.0 * (comp_pairs as f64);
+        }
+        // Sage-style bounded hyperscore factorial bonus for balanced b & y ladders
+        let b_cnt = b_hits.iter().filter(|&&h| h).count().min(12);
+        let y_cnt = y_hits.iter().filter(|&&h| h).count().min(12);
+        let ln_fact = |k: usize| -> f64 { (2..=k).map(|x| (x as f64).ln()).sum() };
+        score += 3.5 * (ln_fact(b_cnt) + ln_fact(y_cnt));
         (score, matched)
     }
 
@@ -1671,6 +1702,56 @@ impl RustGlycoSearchEngine {
         );
         // FR-GS-22: timsTOF-PASEF 4D Calibration (auto-floor 15 ppm prec / 25 ppm frag / 0.4% oxonium)
         let is_timstof = active_mode == DissociationMode::TimsTofPasef;
+        let z_pre = precursor.charge.unwrap_or(2).max(1);
+        let neutral_mass_pre = ((precursor.mz as f64) - 1.00727646677) * (z_pre as f64);
+        // Build top-N-per-100-Da windowed peak slice for Orbitrap HCD/sceHCD/EThcD b/y scoring
+        let top_n_bin = match active_mode {
+            DissociationMode::Ethcd => 18,
+            _ => 10,
+        };
+        let use_windowed_peaks = matches!(
+            active_mode,
+            DissociationMode::Hcd | DissociationMode::SceHcd | DissociationMode::Ethcd
+        );
+        let backbone_peaks: Vec<(f64, f64)> = if use_windowed_peaks {
+            let mut bins: std::collections::BTreeMap<i64, Vec<(f64, f64)>> = std::collections::BTreeMap::new();
+            for &(mz, inten) in &peaks {
+                let bin = (mz / 100.0).floor() as i64;
+                bins.entry(bin).or_default().push((mz, inten));
+            }
+            let mut kept = Vec::with_capacity(peaks.len().min(256));
+            for (_b, mut list) in bins {
+                list.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.total_cmp(&b.0)));
+                for (rank, &(mz, inten)) in list.iter().enumerate() {
+                    if rank < top_n_bin || inten >= 0.05 * base_intensity {
+                        kept.push((mz, inten));
+                    }
+                }
+            }
+            kept.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            if kept.is_empty() { peaks.clone() } else { kept }
+        } else {
+            peaks.clone()
+        };
+        // In ETD/EThcD/AI-ETD, exclude unfragmented & charge-reduced precursors from c/z base_intensity
+        let etd_base_intensity = if matches!(
+            active_mode,
+            DissociationMode::Etd | DissociationMode::Ethcd | DissociationMode::AiEtd
+        ) {
+            let mut max_frag = 0.0_f64;
+            for &(mz, inten) in &peaks {
+                let near_reduced = (1..=z_pre).any(|k| {
+                    let red_mz = (neutral_mass_pre + (k as f64) * 1.00727646677) / (k as f64);
+                    (mz - red_mz).abs() <= 3.5
+                });
+                if !near_reduced && inten > max_frag {
+                    max_frag = inten;
+                }
+            }
+            max_frag.max(base_intensity * 0.05)
+        } else {
+            base_intensity
+        };
         let frag_ppm = if is_timstof {
             self.params.fragment_tol_ppm.max(25.0)
         } else {
@@ -1981,7 +2062,7 @@ impl RustGlycoSearchEngine {
                                     matched_y += 1;
                                     cz_matched += 1;
                                     // FR-GS-32: Boost c/z and c/z+HexNAc backbone weights under EThcD/ETD/AI-ETD
-                                    let inc = 18.0 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
+                                    let inc = 18.0 * (1.0 + (inten / etd_base_intensity * 100.0).ln_1p());
                                     frag_score += inc;
                                     cz_score += inc;
                                     if matches!(
@@ -2050,7 +2131,7 @@ impl RustGlycoSearchEngine {
                             && glycan.hexnac >= 1;
                         let (by_score, by_matched) = Self::score_backbone_by_ions(
                             &pep.sequence,
-                            &peaks,
+                            &backbone_peaks,
                             backbone_frag_ppm,
                             base_intensity,
                             charge,
@@ -2253,6 +2334,11 @@ impl RustGlycoSearchEngine {
                                     "closed".to_string()
                                 },
                                 matched_fraction: (matched_fraction * 1000.0).round() / 1000.0,
+                                glytoucan_accession: self
+                                    .glytoucan_map
+                                    .get(glycan_str)
+                                    .cloned()
+                                    .unwrap_or_default(),
                             });
                         }
                     }
@@ -2656,6 +2742,7 @@ mod tests {
                 sialic_loss_count: 0,
                 hypothesis_class: "closed".to_string(),
                 matched_fraction: 0.5,
+                glytoucan_accession: String::new(),
             });
         }
         for i in 0..6 {
@@ -2703,6 +2790,7 @@ mod tests {
                 sialic_loss_count: 0,
                 hypothesis_class: "closed".to_string(),
                 matched_fraction: 0.5,
+                glytoucan_accession: String::new(),
             });
         }
         RustGlycoSearchEngine::compute_q_values(&mut psms);
@@ -2737,6 +2825,7 @@ mod tests {
             params,
             glycans: vec![(glycan, glycan_mass, "Hex(5)HexNAc(2)".to_string(), "High-Mannose", GlycanRole::Target)],
             y_index: Default::default(),
+            glytoucan_map: Default::default(),
             peptides: vec![IndexedGlycoPeptide {
                 mass: pep_mass,
                 sequence: pep_seq.to_string(),
@@ -2948,6 +3037,7 @@ mod tests {
                 ),
             ],
             y_index: Default::default(),
+            glytoucan_map: Default::default(),
             peptides: vec![IndexedGlycoPeptide {
                 mass: pep_mass,
                 sequence: pep_seq.to_string(),
@@ -3054,6 +3144,7 @@ mod tests {
                 GlycanRole::Target,
             )],
             y_index: Default::default(),
+            glytoucan_map: Default::default(),
             peptides: vec![IndexedGlycoPeptide {
                 mass: pep_mass,
                 sequence: pep_seq.to_string(),
@@ -3127,6 +3218,7 @@ mod tests {
                 GlycanRole::Target,
             )],
             y_index: Default::default(),
+            glytoucan_map: Default::default(),
             peptides: vec![IndexedGlycoPeptide {
                 mass: pep_mass,
                 sequence: pep_seq.to_string(),

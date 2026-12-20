@@ -2063,6 +2063,7 @@ impl Runner {
             "peptide",
             "proteins",
             "glycan_composition",
+            "glytoucan_accession",
             "glycan_class",
             "glycan_role",
             "glycan_mass",
@@ -2108,6 +2109,7 @@ impl Runner {
             rec.push_field(p.peptide.as_bytes());
             rec.push_field(p.proteins.as_bytes());
             rec.push_field(p.glycan_composition.as_bytes());
+            rec.push_field(p.glytoucan_accession.as_bytes());
             rec.push_field(p.glycan_class.as_bytes());
             rec.push_field(p.glycan_role.as_bytes());
             rec.push_field(format!("{:.4}", p.glycan_mass).as_bytes());

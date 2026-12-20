@@ -46,12 +46,30 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
     report.n_decoys = n_d;
 
     if n_t >= 10 && n_d >= 5 {
+        // Estimate run-level mass calibration offset & empirical ppm spread from top 10% targets
+        let (ppm_offset, ppm_sigma) = {
+            let mut top_targets: Vec<(f64, f64)> = psms
+                .iter()
+                .filter(|p| !p.is_decoy)
+                .map(|p| (p.score, p.ppm_error))
+                .collect();
+            top_targets.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let k = (top_targets.len() / 10).max(10).min(top_targets.len());
+            let mut ppms: Vec<f64> = top_targets[..k].iter().map(|x| x.1).collect();
+            ppms.sort_by(|a, b| a.total_cmp(b));
+            let med = ppms[ppms.len() / 2];
+            let ppm_offset = if med.abs() >= 1.5 { med.clamp(-5.0, 5.0) } else { 0.0 };
+            let mut devs: Vec<f64> = ppms.iter().map(|&x| (x - ppm_offset).abs()).collect();
+            devs.sort_by(|a, b| a.total_cmp(b));
+            let sigma = (devs[devs.len() / 2] * 1.4826).clamp(2.5, 6.0);
+            (ppm_offset, sigma)
+        };
         let raw_feat = |p: &GlycanPSMRecord| -> [f64; 7] {
             [
                 p.score,
                 p.peptide_score,
                 p.glycan_score,
-                (-0.5 * (p.ppm_error / 2.5).powi(2)).exp(),
+                (-0.5 * ((p.ppm_error - ppm_offset) / ppm_sigma).powi(2)).exp(),
                 p.delta_score,
                 p.y_vote_count as f64,
                 p.matched_fraction,
