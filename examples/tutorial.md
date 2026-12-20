@@ -34,7 +34,7 @@ Create a `config.json` with `"glycan"` options:
   "deisotope": true,
   "glycan": {
     "mode": "n_linked",
-    "library": "human_serum",
+    "library": "default",
     "fragmentation_mode": "sce_hcd",
     "oxonium_triage": true,
     "min_oxonium_intensity": 0.02,
@@ -78,15 +78,21 @@ Reports `inverse_k0` ($1/K_0$) and Mason-Schamp $\text{N}_2$ collision cross sec
 
 ---
 
-## 4. Intact O-Linked Glycoproteomics & Custom Glycan Libraries
+## 4. Static Glycan Database, O-Linked Search & Custom Databases
 
-Set `"mode": "o_linked"` (or `"both"`) to search Ser/Thr-linked mucin-type glycopeptides using the built-in static N+O glycan database (`default_glycan_database.tsv`, `635` GlyTouCan-annotated entries). To supply a custom static 2-column (Byonic/FragPipe) or 8-column MIRAGE/GlyTouCan TSV database, pass `--glycan-db /path/to/custom_glycans.tsv` or set `"database"` in `config.json`:
+Set `"mode": "o_linked"` (or `"both"`) to search Ser/Thr-linked mucin-type glycopeptides using the built-in static N+O glycan database (`crates/sage/data/default_glycan_database.tsv`, `635` GlyTouCan-annotated entries covering N-linked, O-linked, and `NeuGc` entrapment decoys). This static database behaves analogously to a proteome FASTA file:
+
+- **Built-in presets:** `"default"` (`635` N+O entries, used automatically when `"library"` is omitted), `"human_serum"` (`344` entries), `"plant"`, `"fungal"`, and `"viral"`.
+- **Custom static TSV database:** Pass `--glycan-db /path/to/custom_glycans.tsv` on the command line or set `"database"` in `config.json` (which overrides `"library"`):
+
 ```json
 "glycan": {
   "mode": "both",
   "database": "/path/to/custom_glycans.tsv"
 }
 ```
+
+Custom TSV files support both **minimal 1/2-column** (`composition` plus optional `decoy`/`entrapment` flag) and **8-column MIRAGE/GlyTouCan provenance** (`composition`, `glytoucan`, `definition_level`, `linkage_class`, `role`, `tier`, `species`, `source`) headers, with `#`/`%` comment lines ignored.
 
 ---
 

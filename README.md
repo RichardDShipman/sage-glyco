@@ -73,6 +73,7 @@ sage-glyco config.json sample_timstof.d --glycan --fragmentation timstof_pasef -
   "deisotope": true,
   "glycan": {
     "mode": "n_linked",
+    "library": "default",
     "fragmentation_mode": "sce_hcd",
     "oxonium_triage": true,
     "min_oxonium_intensity": 0.02,
@@ -83,6 +84,22 @@ sage-glyco config.json sample_timstof.d --glycan --fragmentation timstof_pasef -
     "tolerance_1_k0": 0.05
   }
 }
+```
+
+---
+
+## Static Glycan Database & Custom Databases
+
+Like a proteome FASTA file, **Sage-Glyco** uses a static, versioned glycan database rather than generating unconstrained combinatorial grids at runtime:
+
+- **Built-In Default (`"library": "default"`):** Embeds `crates/sage/data/default_glycan_database.tsv` (`635` GlyTouCan-annotated compositions: `344` `human_serum` entries + `256` additional `GNOme` N-glycans including high-mannose `Man8`/`Man9` + `35` O-glycans, with `NeuGc` entrapment decoys).
+- **Additional Built-In Presets:** `"human_serum"` (`344` entries), `"plant"`, `"fungal"`, and `"viral"`.
+- **Custom Static TSV (`--glycan-db <PATH>` or `"database": "<PATH>"`):** Supply any user-curated TSV file. Both **2-column minimal** (`composition`, optional `role`/`decoy` flag) and **8-column MIRAGE/GlyTouCan provenance** (`composition`, `glytoucan`, `definition_level`, `linkage_class`, `role`, `tier`, `species`, `source`) formats are supported, with optional `sha256` checksum verification.
+
+```tsv
+composition	glytoucan	definition_level	linkage_class	role	tier	species	source
+Hex(8)HexNAc(2)	G49539KN	composition	N	target	default	Homo sapiens	GNOme_GlyTouCan
+Hex(5)HexNAc(4)NeuAc(2)	G09427KT	composition	N	target	human_serum	Homo sapiens	GNOme_GlyTouCan
 ```
 
 ---
@@ -109,7 +126,7 @@ sage-glyco config.json sample_timstof.d --glycan --fragmentation timstof_pasef -
 
 ## AI Usage Disclosure
 
-Portions of the Rust glycoproteomics module (`crates/sage/src/glycan.rs` and `crates/sage/src/glycan/`), CLI wiring, documentation, and benchmark scripts were developed with AI-assisted software engineering using **Google Antigravity**. All architecture decisions, parameter choices, unit/integration test validation (`166/166` tests), and benchmark evaluations were reviewed, edited, and verified by the human author (**Richard David Shipman III**).
+Portions of the Rust glycoproteomics module (`crates/sage/src/glycan.rs` and `crates/sage/src/glycan/`), CLI wiring, documentation, and benchmark scripts were developed with AI-assisted software engineering using **Google Antigravity**. All architecture decisions, parameter choices, unit/integration test validation (`168/168` tests), and benchmark evaluations were reviewed, edited, and verified by the human author (**Richard David Shipman III**).
 
 ---
 
