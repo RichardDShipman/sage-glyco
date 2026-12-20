@@ -93,78 +93,129 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
                 (r[6] - g_mean[6]) / g_std[6],
             ]
         };
-        // Use top-scoring targets (Percolator-style positive set) when n_t is large so noise targets don't dilute LDA
+        // Two-pass Percolator-style positive set: top 12.5% initially, then refine on q <= 0.05 targets
         let mut target_scores: Vec<f64> = psms.iter().filter(|p| !p.is_decoy).map(|p| p.score).collect();
         target_scores.sort_by(|a, b| b.total_cmp(a));
         let pos_cutoff = if target_scores.len() >= 80 {
-            target_scores[target_scores.len() / 4]
+            target_scores[(target_scores.len() / 8).max(15).min(target_scores.len() - 1)]
         } else {
             f64::NEG_INFINITY
         };
 
-        let mut sum_t = [0.0_f64; 7];
-        let mut sum_d = [0.0_f64; 7];
-        let mut n_t_pos = 0usize;
-        for p in psms.iter() {
-            let f = feat(p);
-            if p.is_decoy {
-                for i in 0..7 {
-                    sum_d[i] += f[i];
-                }
-            } else if p.score >= pos_cutoff {
-                n_t_pos += 1;
-                for i in 0..7 {
-                    sum_t[i] += f[i];
-                }
-            }
-        }
-        let n_t_eff = n_t_pos.max(1);
-        let mut mu_t = [0.0_f64; 7];
-        let mut mu_d = [0.0_f64; 7];
-        for i in 0..7 {
-            mu_t[i] = sum_t[i] / (n_t_eff as f64);
-            mu_d[i] = sum_d[i] / (n_d as f64);
-        }
-        let mut var_t = [0.0_f64; 7];
-        let mut var_d = [0.0_f64; 7];
-        for p in psms.iter() {
-            let f = feat(p);
-            if p.is_decoy {
-                for i in 0..7 {
-                    let d = f[i] - mu_d[i];
-                    var_d[i] += d * d;
-                }
-            } else if p.score >= pos_cutoff {
-                for i in 0..7 {
-                    let d = f[i] - mu_t[i];
-                    var_t[i] += d * d;
+        let fit_lda = |items: &[GlycanPSMRecord], is_pos: &dyn Fn(&GlycanPSMRecord) -> bool| -> Option<[f64; 7]> {
+            let mut sum_t = [0.0_f64; 7];
+            let mut sum_d = [0.0_f64; 7];
+            let mut n_t_pos = 0usize;
+            for p in items.iter() {
+                let f = feat(p);
+                if p.is_decoy {
+                    for i in 0..7 {
+                        sum_d[i] += f[i];
+                    }
+                } else if is_pos(p) {
+                    n_t_pos += 1;
+                    for i in 0..7 {
+                        sum_t[i] += f[i];
+                    }
                 }
             }
-        }
-        let mut w = [0.0_f64; 7];
-        let mut norm2 = 0.0_f64;
-        for i in 0..7 {
-            let vt = var_t[i] / (n_t_eff as f64);
-            let vd = var_d[i] / (n_d as f64);
-            let raw = ((mu_t[i] - mu_d[i]) / (vt + vd + 1.0)).max(0.0);
-            w[i] = raw;
-            norm2 += raw * raw;
-        }
-        let norm = norm2.sqrt();
-        if norm > 1e-9 {
-            report.lda_used = true;
+            if n_t_pos < 5 {
+                return None;
+            }
+            let n_t_eff = n_t_pos.max(1);
+            let mut mu_t = [0.0_f64; 7];
+            let mut mu_d = [0.0_f64; 7];
             for i in 0..7 {
-                w[i] /= norm;
+                mu_t[i] = sum_t[i] / (n_t_eff as f64);
+                mu_d[i] = sum_d[i] / (n_d as f64);
             }
-            let ds_alpha = if n_t_pos >= 80 { 0.40 } else { 0.70 };
+            let mut var_t = [0.0_f64; 7];
+            let mut var_d = [0.0_f64; 7];
+            for p in items.iter() {
+                let f = feat(p);
+                if p.is_decoy {
+                    for i in 0..7 {
+                        let d = f[i] - mu_d[i];
+                        var_d[i] += d * d;
+                    }
+                } else if is_pos(p) {
+                    for i in 0..7 {
+                        let d = f[i] - mu_t[i];
+                        var_t[i] += d * d;
+                    }
+                }
+            }
+            let mut w = [0.0_f64; 7];
+            let mut norm2 = 0.0_f64;
+            for i in 0..7 {
+                let vt = var_t[i] / (n_t_eff as f64);
+                let vd = var_d[i] / (n_d as f64);
+                let raw = ((mu_t[i] - mu_d[i]) / (vt + vd + 1.0)).max(0.0);
+                w[i] = raw;
+                norm2 += raw * raw;
+            }
+            let norm = norm2.sqrt();
+            if norm > 1e-9 {
+                for i in 0..7 {
+                    w[i] /= norm;
+                }
+                Some(w)
+            } else {
+                None
+            }
+        };
+
+        let n_t_pos_init = psms.iter().filter(|p| !p.is_decoy && p.score >= pos_cutoff).count();
+        if let Some(mut w) = fit_lda(psms, &|p| p.score >= pos_cutoff) {
+            report.lda_used = true;
+            let ds_alpha = if n_t_pos_init >= 60 { 0.25 } else { 0.70 };
             for p in psms.iter_mut() {
                 let f = feat(p);
                 let lda_z: f64 = (0..7).map(|i| w[i] * f[i]).sum();
                 let ds = ds_alpha * f[0] + (1.0 - ds_alpha) * lda_z;
                 p.discriminant_score = (ds * 100.0).round() / 100.0;
             }
-            if std::env::var_os("SAGE_GLYCO_DEBUG_FDR").is_some() {
-                eprintln!("DEBUG_FDR n_t={n_t} n_d={n_d} n_t_pos={n_t_pos} w={w:?}");
+            // Pass 2 refinement on preliminary q <= 0.05 targets when sufficient positives exist
+            if n_t >= 40 && n_d >= 10 {
+                let mut order: Vec<usize> = (0..psms.len()).collect();
+                order.sort_by(|&a, &b| psms[b].discriminant_score.total_cmp(&psms[a].discriminant_score));
+                let mut t_cnt = 0usize;
+                let mut d_cnt = 0usize;
+                let mut pass1_q = vec![1.0_f64; psms.len()];
+                for &idx in &order {
+                    if psms[idx].is_decoy {
+                        d_cnt += 1;
+                    } else {
+                        t_cnt += 1;
+                    }
+                    pass1_q[idx] = if t_cnt > 0 { ((d_cnt as f64) / (t_cnt as f64)).min(1.0) } else { 1.0 };
+                }
+                let mut min_q = 1.0_f64;
+                for &idx in order.iter().rev() {
+                    if pass1_q[idx] < min_q {
+                        min_q = pass1_q[idx];
+                    } else {
+                        pass1_q[idx] = min_q;
+                    }
+                }
+                let mut pos_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+                for (idx, p) in psms.iter().enumerate() {
+                    if !p.is_decoy && pass1_q[idx] <= 0.05 {
+                        pos_ids.insert(p.scan.clone());
+                    }
+                }
+                if pos_ids.len() >= 15 {
+                    if let Some(w2) = fit_lda(psms, &|p| pos_ids.contains(&p.scan)) {
+                        w = w2;
+                        let ds_alpha2 = if pos_ids.len() >= 30 { 0.20 } else { 0.60 };
+                        for p in psms.iter_mut() {
+                            let f = feat(p);
+                            let lda_z: f64 = (0..7).map(|i| w[i] * f[i]).sum();
+                            let ds = ds_alpha2 * f[0] + (1.0 - ds_alpha2) * lda_z;
+                            p.discriminant_score = (ds * 100.0).round() / 100.0;
+                        }
+                    }
+                }
             }
         } else {
             for p in psms.iter_mut() {
@@ -189,21 +240,6 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
 
     // Primary Target-Decoy q-value ranked by `discriminant_score`
     psms.sort_by(|a, b| b.discriminant_score.total_cmp(&a.discriminant_score));
-    if std::env::var_os("SAGE_GLYCO_DEBUG_FDR").is_some() {
-        let mut shown = 0;
-        for (rank, p) in psms.iter().enumerate() {
-            if p.is_decoy {
-                eprintln!(
-                    "TOP_DECOY rank={rank} ds={:.2} score={:.1} pep={:.1} gly={:.1} ppm={:.2} dscore={:.1} mf={:.3} yv={} ox={} seq={} glycan={}",
-                    p.discriminant_score, p.score, p.peptide_score, p.glycan_score, p.ppm_error, p.delta_score, p.matched_fraction, p.y_vote_count, p.oxonium_count, p.peptide, p.glycan_composition
-                );
-                shown += 1;
-                if shown >= 15 {
-                    break;
-                }
-            }
-        }
-    }
     let mut targets = 0usize;
     let mut decoys = 0usize;
     for psm in psms.iter_mut() {

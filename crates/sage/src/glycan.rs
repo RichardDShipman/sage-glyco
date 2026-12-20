@@ -972,24 +972,51 @@ impl RustGlycoSearchEngine {
         db: &crate::database::IndexedDatabase,
     ) -> Result<Self, String> {
         let glycans = Self::generate_glycan_library_strict(&params)?;
+        let mut cterm_nk_nr_sequons: std::collections::HashSet<(bool, Vec<u8>)> =
+            std::collections::HashSet::new();
+        if params.mode != GlycanMode::OLinked {
+            for pep in &db.peptides {
+                let b = &pep.sequence;
+                if b.len() >= 3 {
+                    for i in 0..(b.len() - 2) {
+                        if !pep.decoy {
+                            if b[i] == b'N'
+                                && (b[i + 1] == b'K' || b[i + 1] == b'R')
+                                && (b[i + 2] == b'S' || b[i + 2] == b'T' || b[i + 2] == b'C')
+                            {
+                                cterm_nk_nr_sequons.insert((false, b[..=i + 1].to_vec()));
+                            }
+                        } else if (b[i] == b'S' || b[i] == b'T' || b[i] == b'C')
+                            && (b[i + 1] == b'K' || b[i + 1] == b'R')
+                            && b[i + 2] == b'N'
+                        {
+                            cterm_nk_nr_sequons.insert((true, b[i + 1..].to_vec()));
+                        }
+                    }
+                }
+            }
+        }
         let mut peptides = Vec::new();
 
         for pep in &db.peptides {
             let seq = String::from_utf8_lossy(&pep.sequence).into_owned();
+            let cterm_n_valid = params.mode != GlycanMode::OLinked
+                && !cterm_nk_nr_sequons.is_empty()
+                && cterm_nk_nr_sequons.contains(&(pep.decoy, pep.sequence.to_vec()));
             let valid = match params.mode {
                 GlycanMode::NLinked => {
                     if pep.decoy {
-                        has_consensus_or_reversed_sequon(&seq)
+                        has_consensus_or_reversed_sequon(&seq) || cterm_n_valid
                     } else {
-                        has_consensus_sequon(&seq)
+                        has_consensus_sequon(&seq) || cterm_n_valid
                     }
                 }
                 GlycanMode::OLinked => seq.contains('S') || seq.contains('T'),
                 GlycanMode::Both => {
                     let n_valid = if pep.decoy {
-                        has_consensus_or_reversed_sequon(&seq)
+                        has_consensus_or_reversed_sequon(&seq) || cterm_n_valid
                     } else {
-                        has_consensus_sequon(&seq)
+                        has_consensus_sequon(&seq) || cterm_n_valid
                     };
                     n_valid || seq.contains('S') || seq.contains('T')
                 }
@@ -997,7 +1024,10 @@ impl RustGlycoSearchEngine {
             if !valid {
                 continue;
             }
-            let site_index = Self::find_glycosylation_site(&seq, params.mode);
+            let mut site_index = Self::find_glycosylation_site(&seq, params.mode);
+            if cterm_n_valid && !has_consensus_sequon(&seq) && seq.len() >= 2 {
+                site_index = if pep.decoy { 1 } else { seq.len() - 2 };
+            }
             peptides.push(IndexedGlycoPeptide {
                 mass: pep.monoisotopic as f64,
                 sequence: seq,
@@ -1278,14 +1308,6 @@ impl RustGlycoSearchEngine {
                         matched += 1;
                         score += 11.0 * (1.0 + (inten_h / base_intensity * 100.0).ln_1p());
                     }
-                    if charge >= 3 && b_hexnac_mass > 400.0 {
-                        let bh2_mz = (b_hexnac_mass + 2.0 * proton) * 0.5;
-                        let inten_h2 = Self::max_intensity_in_ppm_window(peaks, bh2_mz, frag_ppm);
-                        if inten_h2 > 0.0 {
-                            matched += 1;
-                            score += 8.5 * (1.0 + (inten_h2 / base_intensity * 100.0).ln_1p());
-                        }
-                    }
                 }
                 if include_hex_hexnac {
                     let b_core1_mz = prefix_mass + HEXNAC_MASS + HEX_MASS + proton;
@@ -1339,14 +1361,6 @@ impl RustGlycoSearchEngine {
                     if inten_h > 0.0 {
                         matched += 1;
                         score += 12.0 * (1.0 + (inten_h / base_intensity * 100.0).ln_1p());
-                    }
-                    if charge >= 3 && y_hexnac_mass > 400.0 {
-                        let yh2_mz = (y_hexnac_mass + 2.0 * proton) * 0.5;
-                        let inten_h2 = Self::max_intensity_in_ppm_window(peaks, yh2_mz, frag_ppm);
-                        if inten_h2 > 0.0 {
-                            matched += 1;
-                            score += 9.0 * (1.0 + (inten_h2 / base_intensity * 100.0).ln_1p());
-                        }
                     }
                 }
                 if include_hex_hexnac {
@@ -1669,7 +1683,7 @@ impl RustGlycoSearchEngine {
         };
         let frag_tol = frag_tol_da_opt.unwrap_or_else(|| (1000.0 * frag_ppm * 1e-6).max(0.005));
         let backbone_frag_ppm = if let Some(da) = frag_tol_da_opt {
-            (da.min(0.35) / 800.0 * 1e6).max(frag_ppm)
+            (da.min(0.25) / 800.0 * 1e6).max(frag_ppm)
         } else {
             frag_ppm
         };
@@ -1836,8 +1850,10 @@ impl RustGlycoSearchEngine {
                     &iso_pairs_3
                 };
 
-                // Fast triangle-inequality Y-ion screen before peptide lookup (bypassed for ETD/AI-ETD where c/z ions dominate)
-                let mut has_core_signal = matches!(active_mode, DissociationMode::Etd | DissociationMode::AiEtd);
+                // Fast triangle-inequality Y-ion screen before peptide lookup (bypassed for ETD/AI-ETD and oxonium+ EThcD)
+                let mut has_core_signal = matches!(active_mode, DissociationMode::Etd | DissociationMode::AiEtd)
+                    || (active_mode == DissociationMode::Ethcd
+                        && (self.params.mode != GlycanMode::NLinked || ox_quiet_count >= 2));
                 if !has_core_signal {
                     for &(_iso_rung, iso_shift) in iso_pairs {
                         let est_pep = target_pep_mass - iso_shift;
@@ -1898,6 +1914,8 @@ impl RustGlycoSearchEngine {
                         let mut y1_int = 0.0_f32;
                         let mut y1_fuc_int = 0.0_f32;
                         let mut matched_y = 0usize;
+                        let mut has_y0 = false;
+                        let mut has_y1_or_y1fuc = false;
 
                         let y_base_mass = pep.mass;
                         let y_frags = glycan.theoretical_y_ions(y_base_mass, charge);
@@ -1920,18 +1938,28 @@ impl RustGlycoSearchEngine {
                                     _ => 10.0,
                                 };
                                 frag_score += w * (1.0 + (inten / base_intensity * 100.0).ln_1p());
-                                if frag.kind == GlycopeptideFragmentKind::Y1 {
-                                    y1_int = y1_int.max(inten as f32);
-                                } else if frag.kind == GlycopeptideFragmentKind::Y1Fuc {
-                                    y1_fuc_int = y1_fuc_int.max(inten as f32);
+                                match frag.kind {
+                                    GlycopeptideFragmentKind::Y0 => has_y0 = true,
+                                    GlycopeptideFragmentKind::Y1 => {
+                                        has_y1_or_y1fuc = true;
+                                        y1_int = y1_int.max(inten as f32);
+                                    }
+                                    GlycopeptideFragmentKind::Y1Fuc => {
+                                        has_y1_or_y1fuc = true;
+                                        y1_fuc_int = y1_fuc_int.max(inten as f32);
+                                    }
+                                    _ => {}
                                 }
                             }
+                        }
+                        if has_y0 && has_y1_or_y1fuc && matched_y >= 2 {
+                            frag_score += 25.0;
                         }
 
                         let mut cz_matched = 0usize;
                         let mut cz_score = 0.0_f64;
                         let mut cz_glyco_score = 0.0_f64;
-                        if active_mode == DissociationMode::Cid {
+                        if active_mode == DissociationMode::Cid && matched_y > 0 {
                             let nl_frags = glycan.theoretical_neutral_loss_ions(
                                 pep.mass + *glycan_mass,
                                 charge,
@@ -1939,8 +1967,7 @@ impl RustGlycoSearchEngine {
                             for frag in &nl_frags {
                                 let inten = Self::max_intensity_in_frag_tol(&peaks, frag.mz, frag_ppm, frag_tol_da_opt);
                                 if inten > 0.0 {
-                                    matched_y += 1;
-                                    frag_score += 10.0 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
+                                    frag_score += 6.0 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
                                 }
                             }
                         } else if active_mode == DissociationMode::Ethcd
@@ -2003,7 +2030,13 @@ impl RustGlycoSearchEngine {
                         };
                         let glycan_comp_score = ((frag_score - cz_score) + cz_glyco_credit + (ox_count as f64) * 2.5 + oxonium_comp_adj).max(0.0);
 
-                        if self.params.require_core_fragments && matched_y == 0 {
+                        if self.params.require_core_fragments
+                            && matched_y == 0
+                            && !(matches!(
+                                active_mode,
+                                DissociationMode::Etd | DissociationMode::Ethcd | DissociationMode::AiEtd
+                            ) && cz_matched >= 2)
+                        {
                             continue;
                         }
                         if frag_score < self.params.min_fragment_score {
@@ -2042,12 +2075,17 @@ impl RustGlycoSearchEngine {
                             continue;
                         }
                         let seq_len = (pep.sequence.len().max(10)) as f64;
-                        let len_norm = (seq_len / 14.0).sqrt();
+                        let len_norm = if is_timstof {
+                            ((pep.sequence.len() as f64) / 12.0).sqrt().max(1.0)
+                        } else {
+                            (seq_len / 14.0).sqrt()
+                        };
                         let max_backbone_ions = (4.0 * (pep.sequence.len().max(6) as f64 - 1.0)).max(4.0);
                         let matched_fraction = ((backbone_matched as f64) / max_backbone_ions).min(1.0);
-                        let peptide_comp_score = ((by_score + cz_score) + 12.0 * (backbone_matched as f64)) / len_norm
+                        let ethcd_scale = if active_mode == DissociationMode::Ethcd { 0.85 } else { 1.0 };
+                        let peptide_comp_score = (((by_score + cz_score) * ethcd_scale) + 12.0 * (backbone_matched as f64) * ethcd_scale) / len_norm
                             + 40.0 * matched_fraction;
-                        frag_score += (by_score + 12.0 * (backbone_matched as f64)) / len_norm + 40.0 * matched_fraction;
+                        frag_score += (by_score * ethcd_scale + 12.0 * (backbone_matched as f64) * ethcd_scale) / len_norm + 40.0 * matched_fraction;
                         if matched_y >= 2 || backbone_matched >= 2 {
                             frag_score += 8.0 * ((matched_y + backbone_matched) as f64).ln_1p();
                         }
@@ -2224,7 +2262,11 @@ impl RustGlycoSearchEngine {
         }
 
         if let Some(ref mut psm) = best_psm {
-            let ds = (best_raw_score - second_best_score).max(0.0);
+            let ds = if second_best_score > 0.0 {
+                (best_raw_score - second_best_score).max(0.0)
+            } else {
+                0.0
+            };
             psm.delta_score = (ds * 100.0).round() / 100.0;
         }
 
