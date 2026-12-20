@@ -80,11 +80,11 @@ Reports `inverse_k0` ($1/K_0$) and Mason-Schamp $\text{N}_2$ collision cross sec
 
 ## 4. Intact O-Linked Glycoproteomics & Custom Glycan Libraries
 
-Set `"mode": "o_linked"` (or `"both"`) to search Ser/Thr-linked mucin-type glycopeptides. To use a custom 2-column (Byonic/FragPipe) or 8-column MIRAGE/GlyTouCan TSV library:
+Set `"mode": "o_linked"` (or `"both"`) to search Ser/Thr-linked mucin-type glycopeptides using the built-in static N+O glycan database (`default_glycan_database.tsv`, `635` GlyTouCan-annotated entries). To supply a custom static 2-column (Byonic/FragPipe) or 8-column MIRAGE/GlyTouCan TSV database, pass `--glycan-db /path/to/custom_glycans.tsv` or set `"database"` in `config.json`:
 ```json
 "glycan": {
   "mode": "both",
-  "library": "/path/to/custom_glycans.tsv"
+  "database": "/path/to/custom_glycans.tsv"
 }
 ```
 

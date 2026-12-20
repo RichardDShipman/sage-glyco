@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{GlycanComposition, GlycanMode, GlycanRole, GlycanSearchParameters, HUMAN_SERUM_TSV};
+use super::{DEFAULT_GLYCAN_DATABASE_TSV, GlycanComposition, GlycanMode, GlycanRole, GlycanSearchParameters, HUMAN_SERUM_TSV};
 
 const PRESET_TIER_GLYTOUCAN_TSV: &str = include_str!("../../data/preset_tier_glytoucan.tsv");
 
@@ -502,8 +502,18 @@ pub fn resolve_library(
         return load_library_file(raw_name, params.mode, include_entrapment, expected_sha);
     }
 
-    // 2. Named preset
+    // 2. Named preset (default = static built-in N+O database)
     let preset = raw_name.to_ascii_lowercase();
+    if preset.is_empty() || preset == "default" || preset == "static_default" {
+        let (entries, report) = parse_library_tsv_with_report(
+            DEFAULT_GLYCAN_DATABASE_TSV,
+            "default",
+            params.mode,
+            include_entrapment,
+        )?;
+        verify_sha("default", &report.sha256, expected_sha)?;
+        return Ok((entries, report));
+    }
     if preset == "human_serum" || preset == "human" {
         let (entries, report) = parse_library_tsv_with_report(
             HUMAN_SERUM_TSV,
@@ -787,6 +797,20 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(report.target_count, 2);
         assert_eq!(report.entrapment_count, 0);
+    }
+
+    #[test]
+    fn test_default_static_glycan_database_n_and_o() {
+        let params = GlycanSearchParameters {
+            mode: GlycanMode::Both,
+            ..Default::default()
+        };
+        let (entries, report) = resolve_library(&params).expect("default static DB should load");
+        assert_eq!(report.resolved_source, "default");
+        assert!(report.curated);
+        assert!(entries.iter().any(|e| e.linkage_class == LinkageClass::N && e.role == GlycanRole::Target));
+        assert!(entries.iter().any(|e| e.linkage_class == LinkageClass::O && e.role == GlycanRole::Target));
+        assert!(entries.iter().all(|e| is_valid_glytoucan(&e.glytoucan)));
     }
 
     #[test]

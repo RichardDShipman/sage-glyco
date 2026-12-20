@@ -102,6 +102,13 @@ fn main() -> anyhow::Result<()> {
                 .help("Ion mobility 1/K0 tolerance window [V*s/cm^2] for timsTOF-PASEF 4D de-chimerization (default: 0.05)"),
         )
         .arg(
+            Arg::new("glycan-db")
+                .long("glycan-db")
+                .value_parser(clap::builder::NonEmptyStringValueParser::new())
+                .value_hint(ValueHint::FilePath)
+                .help("Path to a custom static glycan database TSV file (overrides built-in N+O glycan database)"),
+        )
+        .arg(
             Arg::new("disable-telemetry")
                 .long("disable-telemetry-i-dont-want-to-improve-sage")
                 .action(clap::ArgAction::SetFalse)

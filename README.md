@@ -16,7 +16,7 @@
 
 ## Core Capabilities
 
-- **Intact N- and O-Linked Glycopeptide Search & GlyTouCan-Annotated Libraries:** Supports `n_linked`, `o_linked`, and `both` search modes (`GlycanMode`) with canonical `N-[!P]-[S|T|C]` sequons (including cross-cleavage C-terminal `N-[KR]-[STC]` sequons) and symmetric target/decoy indexing, embedded `human_serum` (`344` entries with `100%` composition-level GlyTouCan accessions and `NeuGc` entrapment decoys), `plant` (`Xyl`), `fungal`, `combinatorial_grid` presets, and fail-loud custom 2-column or 8-column TSV glycan libraries.
+- **Static Built-In N+O Glycan Database & Custom Database Support:** Ships with a static, versioned N+O glycan database (`crates/sage/data/default_glycan_database.tsv`: `635` GlyTouCan-annotated compositions covering canonical N-linked, O-linked, and `NeuGc` entrapment decoys) analogous to a proteome FASTA, and allows users to supply any custom static 2-column or 8-column TSV via `--glycan-db <PATH>` or `"glycan": { "database": "<PATH>" }`. Also supports `human_serum` (`344` entries), `plant`, `fungal`, and `viral` presets.
 - **18-Plex & Composition-Conditional Oxonium Gating:** Filters MS2 spectra prior to candidate scoring using 18 diagnostic carbohydrate oxonium ions ($m/z$ 127.0500–657.2349) and enforces sialic-acid oxonium consistency (`NeuAc` `292.103`/`274.092` vs. `NeuGc` `308.098`/`290.087`), reducing empirical `NeuGc` entrapment to `0.00%` on human serum/plasma benchmarks.
 - **Multi-Dissociation Fragmentation & Analyzer-Aware Tolerance:**
   - `hcd` / `sce_hcd`: Intact core $Y$-ion ladder ($Y_0, Y_1, Y_{1+\text{Fuc}}, Y_2, Y_3, Y_{\text{core}}, Y_{\text{core+Fuc}}$) with $Y_0+Y_1$ co-occurrence bonus, top-10-per-100-Da windowed peak filtering, complementary $b_i + y_{n-i}$ cleavage-pair scoring, and bounded hyperscore factorial weighting.
@@ -42,8 +42,11 @@ Compiled binaries are generated at `target/release/sage` and `target/release/sag
 ## Command-Line Usage
 
 ```bash
-# Stepped-HCD intact N-glycopeptide search
+# Stepped-HCD intact N-glycopeptide search (using built-in static N+O glycan database)
 sage-glyco config.json sample.mzML --glycan --fragmentation sce_hcd -o output_dir/
+
+# Using a custom static glycan database TSV (analogous to database.fasta)
+sage-glyco config.json sample.mzML --glycan --glycan-db custom_glycans.tsv -o output_dir/
 
 # Hybrid EThcD search for N/O-linked site localization
 sage-glyco config.json sample_ethcd.mzML --glycan --fragmentation ethcd -o output_dir/

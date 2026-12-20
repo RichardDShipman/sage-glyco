@@ -219,8 +219,11 @@ pub struct GlycanOptions {
     pub fdr_threshold: Option<f64>,
     /// Ion mobility tolerance for timsTOF 1/K0 de-chimerization [V*s/cm^2]
     pub tolerance_1_k0: Option<f64>,
-    /// Target glycan composition library name or path
+    /// Target glycan composition library name or static TSV path
     pub library: Option<String>,
+    /// Static glycan database TSV path (alias for custom library file, analogous to `database.fasta`)
+    #[serde(default, alias = "glycan_database")]
+    pub database: Option<String>,
     /// Structured glycan library config (preset, path, sha256, include_entrapment)
     #[serde(default)]
     pub glycan_library: Option<sage_core::glycan::library::GlycanLibraryConfig>,
@@ -250,7 +253,8 @@ impl Default for GlycanOptions {
             oxonium_triage: Some(true),
             fdr_threshold: Some(0.01),
             tolerance_1_k0: Some(0.05),
-            library: Some("mammalian_standard".to_string()),
+            library: Some("default".to_string()),
+            database: None,
             glycan_library: None,
             allow_sialic_loss: Some(false),
             allow_truncated_n_core: Some(false),
@@ -276,7 +280,7 @@ impl From<GlycanOptions> for sage_core::glycan::GlycanSearchParameters {
             precursor_tol_ppm: default.precursor_tol_ppm,
             fragment_tol_ppm: default.fragment_tol_ppm,
             fragment_tol_da: default.fragment_tol_da,
-            library: value.library.unwrap_or(default.library),
+            library: value.database.or(value.library).unwrap_or(default.library),
             glycan_library: value.glycan_library.or(default.glycan_library),
             allow_sialic_loss: value.allow_sialic_loss.unwrap_or(default.allow_sialic_loss),
             allow_truncated_n_core: value.allow_truncated_n_core.unwrap_or(default.allow_truncated_n_core),
@@ -345,6 +349,12 @@ impl Input {
         if let Some(tol_k0) = matches.get_one::<f64>("tolerance-1-k0").copied() {
             let gly = input.glycan.get_or_insert_with(GlycanOptions::default);
             gly.tolerance_1_k0 = Some(tol_k0);
+        }
+
+        if let Some(db_path) = matches.get_one::<String>("glycan-db") {
+            let gly = input.glycan.get_or_insert_with(GlycanOptions::default);
+            gly.database = Some(db_path.clone());
+            gly.library = Some(db_path.clone());
         }
 
         // avoid to later panic if these parameters are not set (but doesn't check if files exist)

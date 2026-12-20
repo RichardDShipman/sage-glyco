@@ -129,7 +129,7 @@ impl Default for GlycanSearchParameters {
             precursor_tol_ppm: 10.0,
             fragment_tol_ppm: 20.0,
             fragment_tol_da: None,
-            library: "mammalian_standard".to_string(),
+            library: "default".to_string(),
             glycan_library: None,
             allow_sialic_loss: false,
             allow_truncated_n_core: false,
@@ -709,6 +709,9 @@ impl Default for GlycanRole {
     }
 }
 
+/// Embedded static built-in N+O glycan database TSV (635 GlyTouCan-annotated entries).
+pub const DEFAULT_GLYCAN_DATABASE_TSV: &str = include_str!("../data/default_glycan_database.tsv");
+/// Embedded curated human serum glycan library TSV (344 target+entrapment entries).
 pub const HUMAN_SERUM_TSV: &str = include_str!("../data/human_serum_glycans.tsv");
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
