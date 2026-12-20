@@ -58,7 +58,7 @@ sage-glyco config.json sample_timstof.d --glycan --fragmentation timstof_pasef -
 {
   "database": {
     "fasta": "human_reviewed.fasta",
-    "enzyme": { "cleave_at": "KR", "restrict": "P", "missed_cleavages": 2, "min_len": 6, "max_len": 40 },
+    "enzyme": { "cleave_at": "KR", "restrict": "P", "missed_cleavages": 2, "min_len": 5, "max_len": 50 },
     "static_mods": { "C": 57.021464 },
     "variable_mods": { "M": [15.994915] },
     "max_variable_mods": 1,
