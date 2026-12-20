@@ -100,7 +100,8 @@ impl YComplementaryIndex {
             .filter(|&(mz, inten)| mz >= 250.0 && inten > 0.0)
             .collect();
         candidate_peaks.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.total_cmp(&b.0)));
-        candidate_peaks.truncate(TOP_PEAKS_FOR_VOTE);
+        let max_peaks = if tol_da >= 0.2 { 80 } else { TOP_PEAKS_FOR_VOTE };
+        candidate_peaks.truncate(max_peaks);
 
         let max_yc = charge.clamp(1, 3);
         let bin_radius = ((tol_da / BIN_WIDTH_DA).ceil() as i64).max(1);

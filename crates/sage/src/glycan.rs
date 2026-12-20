@@ -2041,6 +2041,10 @@ impl RustGlycoSearchEngine {
                         let mut cz_score = 0.0_f64;
                         let mut cz_glyco_score = 0.0_f64;
                         if active_mode == DissociationMode::Cid && matched_y > 0 {
+                            let yv_cnt = y_votes.get(glycan_idx).map(|v| v.votes).unwrap_or(0) as f64;
+                            if yv_cnt > 0.0 {
+                                frag_score += 15.0 * yv_cnt;
+                            }
                             let nl_frags = glycan.theoretical_neutral_loss_ions(
                                 pep.mass + *glycan_mass,
                                 charge,
@@ -2207,7 +2211,7 @@ impl RustGlycoSearchEngine {
                             0.0
                         };
                         let ppm_pen_w = if is_timstof || active_mode == DissociationMode::Cid { 0.15 } else { 4.0 };
-                        let total_score = frag_score
+                        let mut total_score = frag_score
                             + (ox_count as f64) * 2.5
                             + oxonium_comp_adj
                             + gaussian_mass_bonus
@@ -2215,6 +2219,9 @@ impl RustGlycoSearchEngine {
                             - ppm_err.abs() * ppm_pen_w
                             - iso_penalty
                             - sialic_loss_penalty;
+                        if active_mode == DissociationMode::Cid && matched_y < 2 {
+                            total_score *= 0.60;
+                        }
 
                         if total_score < self.params.min_total_score {
                             continue;

@@ -111,11 +111,20 @@ pub fn compute_q_values_with_audit(psms: &mut [GlycanPSMRecord]) -> FdrAuditRepo
                 (r[6] - g_mean[6]) / g_std[6],
             ]
         };
-        // Two-pass Percolator-style positive set: top 12.5% initially, then refine on q <= 0.05 targets
+        // Two-pass Percolator-style positive set: targets above 98th-pct decoy (capped at top 12.5%)
         let mut target_scores: Vec<f64> = psms.iter().filter(|p| !p.is_decoy).map(|p| p.score).collect();
         target_scores.sort_by(|a, b| b.total_cmp(a));
+        let mut decoy_scores: Vec<f64> = psms.iter().filter(|p| p.is_decoy).map(|p| p.score).collect();
+        decoy_scores.sort_by(|a, b| b.total_cmp(a));
+        let decoy_p98 = if decoy_scores.len() >= 20 {
+            decoy_scores[(decoy_scores.len() / 50).min(decoy_scores.len() - 1)]
+        } else {
+            f64::NEG_INFINITY
+        };
         let pos_cutoff = if target_scores.len() >= 80 {
-            target_scores[(target_scores.len() / 8).max(15).min(target_scores.len() - 1)]
+            let pct_cut = target_scores[(target_scores.len() / 8).max(15).min(target_scores.len() - 1)];
+            let floor_cut = target_scores[19.min(target_scores.len() - 1)];
+            pct_cut.max(decoy_p98).min(floor_cut)
         } else {
             f64::NEG_INFINITY
         };
