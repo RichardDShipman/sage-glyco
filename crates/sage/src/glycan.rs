@@ -173,6 +173,9 @@ pub struct GlycanSearchParameters {
     /// Enable Workstream E sialic-acid loss hypotheses (composition - k*NeuAc, k=1,2)
     #[serde(default)]
     pub allow_sialic_loss: bool,
+    /// Allow truncated N-glycan stubs (`Hex < 3` or `HexNAc < 2`, e.g. EndoH) in NLinked mode
+    #[serde(default)]
+    pub allow_truncated_n_core: bool,
 }
 
 fn default_tolerance_1_k0() -> f64 {
@@ -205,6 +208,7 @@ impl Default for GlycanSearchParameters {
             library: "mammalian_standard".to_string(),
             glycan_library: None,
             allow_sialic_loss: false,
+            allow_truncated_n_core: false,
         }
     }
 }
@@ -415,40 +419,64 @@ impl GlycanComposition {
             }
         }
 
-        let mut frags = Vec::with_capacity(bytes.len() * 2);
+        let mut frags = Vec::with_capacity(bytes.len() * 4);
         let mut prefix_mass = 0.0;
         for i in 0..bytes.len() - 1 {
             prefix_mass += aa_mass(bytes[i]);
-            if i >= site_index {
+            if i < site_index {
+                let c_neutral = prefix_mass + nh3_mass;
+                for z in 1..=2u8 {
+                    let mz = (c_neutral + (z as f64) * proton) / (z as f64);
+                    if (150.0..=2000.0).contains(&mz) {
+                        frags.push(GlycopeptideFragment {
+                            kind: GlycopeptideFragmentKind::BackboneB,
+                            mz,
+                            charge: z,
+                        });
+                    }
+                }
+            } else {
                 let c_neutral = prefix_mass + nh3_mass + glycan_mass;
-                frags.push(GlycopeptideFragment {
-                    kind: GlycopeptideFragmentKind::RadicalCWithGlycan,
-                    mz: c_neutral + proton,
-                    charge: 1,
-                });
-                frags.push(GlycopeptideFragment {
-                    kind: GlycopeptideFragmentKind::RadicalCWithGlycan,
-                    mz: (c_neutral + 2.0 * proton) / 2.0,
-                    charge: 2,
-                });
+                for z in 1..=3u8 {
+                    let mz = (c_neutral + (z as f64) * proton) / (z as f64);
+                    if (150.0..=2000.0).contains(&mz) {
+                        frags.push(GlycopeptideFragment {
+                            kind: GlycopeptideFragmentKind::RadicalCWithGlycan,
+                            mz,
+                            charge: z,
+                        });
+                    }
+                }
             }
         }
 
         let mut suffix_mass = 0.0;
         for i in (1..bytes.len()).rev() {
             suffix_mass += aa_mass(bytes[i]);
-            if i <= site_index {
+            if i > site_index {
+                let z_neutral = suffix_mass + z_dot_offset;
+                for z in 1..=2u8 {
+                    let mz = (z_neutral + (z as f64) * proton) / (z as f64);
+                    if (150.0..=2000.0).contains(&mz) {
+                        frags.push(GlycopeptideFragment {
+                            kind: GlycopeptideFragmentKind::BackboneY,
+                            mz,
+                            charge: z,
+                        });
+                    }
+                }
+            } else {
                 let z_neutral = suffix_mass + z_dot_offset + glycan_mass;
-                frags.push(GlycopeptideFragment {
-                    kind: GlycopeptideFragmentKind::RadicalZWithGlycan,
-                    mz: z_neutral + proton,
-                    charge: 1,
-                });
-                frags.push(GlycopeptideFragment {
-                    kind: GlycopeptideFragmentKind::RadicalZWithGlycan,
-                    mz: (z_neutral + 2.0 * proton) / 2.0,
-                    charge: 2,
-                });
+                for z in 1..=3u8 {
+                    let mz = (z_neutral + (z as f64) * proton) / (z as f64);
+                    if (150.0..=2000.0).contains(&mz) {
+                        frags.push(GlycopeptideFragment {
+                            kind: GlycopeptideFragmentKind::RadicalZWithGlycan,
+                            mz,
+                            charge: z,
+                        });
+                    }
+                }
             }
         }
 
@@ -877,6 +905,8 @@ pub struct GlycanPSMRecord {
     pub sialic_loss_count: u8,
     #[serde(default)]
     pub hypothesis_class: String,
+    #[serde(default)]
+    pub matched_fraction: f64,
 }
 
 impl GlycanComposition {
@@ -1209,13 +1239,17 @@ impl RustGlycoSearchEngine {
 
         // Prefix b-ions (b1 .. b_{n-1}) and b+HexNAc covering site_index
         let mut prefix_mass = decoy_shift;
+        let mut b_run = 0usize;
+        let mut max_b_run = 0usize;
         for (idx, &aa) in bytes[..n - 1].iter().enumerate() {
             prefix_mass += Self::aa_residue_mass(aa) + if aa == b'M' { ox_m } else { 0.0 };
+            let mut b_hit_here = false;
             if prefix_mass > 150.0 {
                 let b_mz = prefix_mass + proton;
                 let inten = Self::max_intensity_in_ppm_window(peaks, b_mz, frag_ppm);
                 if inten > 0.0 {
                     matched += 1;
+                    b_hit_here = true;
                     score += 8.0 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
                 }
                 if charge >= 3 && prefix_mass > 320.0 {
@@ -1223,9 +1257,16 @@ impl RustGlycoSearchEngine {
                     let inten2 = Self::max_intensity_in_ppm_window(peaks, b2_mz, frag_ppm);
                     if inten2 > 0.0 {
                         matched += 1;
+                        b_hit_here = true;
                         score += 6.0 * (1.0 + (inten2 / base_intensity * 100.0).ln_1p());
                     }
                 }
+            }
+            if b_hit_here {
+                b_run += 1;
+                max_b_run = max_b_run.max(b_run);
+            } else {
+                b_run = 0;
             }
             // Check b_i + HexNAc when fragment spans the glycosite (idx >= site_index)
             if idx >= site_index {
@@ -1259,14 +1300,18 @@ impl RustGlycoSearchEngine {
 
         // Suffix y-ions (y1 .. y_{n-1}) and y+HexNAc covering site_index
         let mut suffix_mass = h2o + decoy_shift;
+        let mut y_run = 0usize;
+        let mut max_y_run = 0usize;
         for (rev_idx, &aa) in bytes[1..].iter().rev().enumerate() {
             let orig_idx = n - 1 - rev_idx;
             suffix_mass += Self::aa_residue_mass(aa) + if aa == b'M' { ox_m } else { 0.0 };
+            let mut y_hit_here = false;
             if suffix_mass > 170.0 {
                 let y_mz = suffix_mass + proton;
                 let inten = Self::max_intensity_in_ppm_window(peaks, y_mz, frag_ppm);
                 if inten > 0.0 {
                     matched += 1;
+                    y_hit_here = true;
                     score += 9.5 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
                 }
                 if charge >= 3 && suffix_mass > 340.0 {
@@ -1274,9 +1319,16 @@ impl RustGlycoSearchEngine {
                     let inten2 = Self::max_intensity_in_ppm_window(peaks, y2_mz, frag_ppm);
                     if inten2 > 0.0 {
                         matched += 1;
+                        y_hit_here = true;
                         score += 7.0 * (1.0 + (inten2 / base_intensity * 100.0).ln_1p());
                     }
                 }
+            }
+            if y_hit_here {
+                y_run += 1;
+                max_y_run = max_y_run.max(y_run);
+            } else {
+                y_run = 0;
             }
             // Check y_j + HexNAc when suffix spans the glycosite (orig_idx <= site_index)
             if orig_idx <= site_index {
@@ -1308,6 +1360,10 @@ impl RustGlycoSearchEngine {
             }
         }
 
+        let longest_run = max_b_run.max(max_y_run);
+        if longest_run >= 2 {
+            score += 18.0 * (longest_run as f64);
+        }
         (score, matched)
     }
 
@@ -1613,7 +1669,7 @@ impl RustGlycoSearchEngine {
         };
         let frag_tol = frag_tol_da_opt.unwrap_or_else(|| (1000.0 * frag_ppm * 1e-6).max(0.005));
         let backbone_frag_ppm = if let Some(da) = frag_tol_da_opt {
-            (da / 500.0 * 1e6).max(frag_ppm)
+            (da.min(0.35) / 800.0 * 1e6).max(frag_ppm)
         } else {
             frag_ppm
         };
@@ -1732,6 +1788,12 @@ impl RustGlycoSearchEngine {
             for (glycan_idx, (glycan, glycan_mass, glycan_str, glycan_class, glycan_role)) in
                 self.glycans.iter().enumerate()
             {
+                if self.params.mode == GlycanMode::NLinked
+                    && !self.params.allow_truncated_n_core
+                    && (glycan.hex < 1 || glycan.hexnac < 2)
+                {
+                    continue;
+                }
                 if use_y_prefilter && y_votes[glycan_idx].votes < y_vote_min {
                     continue;
                 }
@@ -1756,24 +1818,22 @@ impl RustGlycoSearchEngine {
                         continue;
                     }
 
-                // Multi-isotopologue C13 offsets: -1, 0, +1, +2 (and +3 for >= 2800 Da).
-                let iso_pairs_5 = [
-                    (0i8, 0.0),
-                    (1i8, c13_delta),
-                    (-1i8, -c13_delta),
-                    (2i8, 2.0 * c13_delta),
-                    (3i8, 3.0 * c13_delta),
-                ];
+                // Multi-isotopologue C13 offsets: 0, +1, +2 (and +3 for >= 2800 Da).
                 let iso_pairs_4 = [
                     (0i8, 0.0),
                     (1i8, c13_delta),
-                    (-1i8, -c13_delta),
+                    (2i8, 2.0 * c13_delta),
+                    (3i8, 3.0 * c13_delta),
+                ];
+                let iso_pairs_3 = [
+                    (0i8, 0.0),
+                    (1i8, c13_delta),
                     (2i8, 2.0 * c13_delta),
                 ];
                 let iso_pairs: &[(i8, f64)] = if neutral_mass >= 2800.0 {
-                    &iso_pairs_5
-                } else {
                     &iso_pairs_4
+                } else {
+                    &iso_pairs_3
                 };
 
                 // Fast triangle-inequality Y-ion screen before peptide lookup (bypassed for ETD/AI-ETD where c/z ions dominate)
@@ -1870,6 +1930,7 @@ impl RustGlycoSearchEngine {
 
                         let mut cz_matched = 0usize;
                         let mut cz_score = 0.0_f64;
+                        let mut cz_glyco_score = 0.0_f64;
                         if active_mode == DissociationMode::Cid {
                             let nl_frags = glycan.theoretical_neutral_loss_ions(
                                 pep.mass + *glycan_mass,
@@ -1896,6 +1957,13 @@ impl RustGlycoSearchEngine {
                                     let inc = 18.0 * (1.0 + (inten / base_intensity * 100.0).ln_1p());
                                     frag_score += inc;
                                     cz_score += inc;
+                                    if matches!(
+                                        frag.kind,
+                                        GlycopeptideFragmentKind::RadicalCWithGlycan
+                                            | GlycopeptideFragmentKind::RadicalZWithGlycan
+                                    ) {
+                                        cz_glyco_score += inc;
+                                    }
                                 }
                             }
                             if active_mode == DissociationMode::AiEtd {
@@ -1929,7 +1997,7 @@ impl RustGlycoSearchEngine {
                             active_mode,
                             DissociationMode::Etd | DissociationMode::Ethcd | DissociationMode::AiEtd
                         ) {
-                            0.5 * cz_score
+                            0.5 * cz_glyco_score
                         } else {
                             0.0
                         };
@@ -1973,8 +2041,13 @@ impl RustGlycoSearchEngine {
                         {
                             continue;
                         }
-                        let peptide_comp_score = by_score + cz_score + 12.0 * (backbone_matched as f64);
-                        frag_score += by_score + 12.0 * (backbone_matched as f64);
+                        let seq_len = (pep.sequence.len().max(10)) as f64;
+                        let len_norm = (seq_len / 14.0).sqrt();
+                        let max_backbone_ions = (4.0 * (pep.sequence.len().max(6) as f64 - 1.0)).max(4.0);
+                        let matched_fraction = ((backbone_matched as f64) / max_backbone_ions).min(1.0);
+                        let peptide_comp_score = ((by_score + cz_score) + 12.0 * (backbone_matched as f64)) / len_norm
+                            + 40.0 * matched_fraction;
+                        frag_score += (by_score + 12.0 * (backbone_matched as f64)) / len_norm + 40.0 * matched_fraction;
                         if matched_y >= 2 || backbone_matched >= 2 {
                             frag_score += 8.0 * ((matched_y + backbone_matched) as f64).ln_1p();
                         }
@@ -1994,8 +2067,9 @@ impl RustGlycoSearchEngine {
                         let ppm_err = (delta_da / neutral_mass) * 1e6;
                         let iso_penalty = if iso_rung < 0 { 1.5 } else if iso_rung >= 2 { (iso_rung as f64 - 1.0) * 1.2 } else { 0.0 };
                         let sialic_loss_penalty = (sialic_loss as f64) * 2.5;
-                        // FR-GS-20: Smooth Gaussian mass-accuracy discriminant (4 ppm sigma)
-                        let gaussian_mass_bonus = 15.0 * (-0.5 * (ppm_err / 4.0).powi(2)).exp();
+                        // FR-GS-20: Smooth Gaussian mass-accuracy discriminant (2.5 ppm Orbitrap, 4.0 ppm timsTOF/CID)
+                        let ppm_sigma = if is_timstof || active_mode == DissociationMode::Cid { 4.0 } else { 2.5 };
+                        let gaussian_mass_bonus = 60.0 * (-0.5 * (ppm_err / ppm_sigma).powi(2)).exp();
                         // FR-GS-33 / Workstream I: timsTOF-PASEF 4D CCS + tolerance_1_k0 consistency bonus
                         let ccs_bonus = if ccs > 0.0 {
                             let ccs_pred = 180.0 + 0.145 * (pep.mass + effective_glycan_mass) + 28.0 * ((charge.max(2) as f64) - 2.0);
@@ -2013,12 +2087,13 @@ impl RustGlycoSearchEngine {
                         } else {
                             0.0
                         };
+                        let ppm_pen_w = if is_timstof || active_mode == DissociationMode::Cid { 0.15 } else { 4.0 };
                         let total_score = frag_score
                             + (ox_count as f64) * 2.5
                             + oxonium_comp_adj
                             + gaussian_mass_bonus
                             + ccs_bonus
-                            - ppm_err.abs() * 0.15
+                            - ppm_err.abs() * ppm_pen_w
                             - iso_penalty
                             - sialic_loss_penalty;
 
@@ -2139,6 +2214,7 @@ impl RustGlycoSearchEngine {
                                 } else {
                                     "closed".to_string()
                                 },
+                                matched_fraction: (matched_fraction * 1000.0).round() / 1000.0,
                             });
                         }
                     }
@@ -2537,6 +2613,7 @@ mod tests {
                 fragment_tol_used: "20.0ppm".to_string(),
                 sialic_loss_count: 0,
                 hypothesis_class: "closed".to_string(),
+                matched_fraction: 0.5,
             });
         }
         for i in 0..6 {
@@ -2583,6 +2660,7 @@ mod tests {
                 fragment_tol_used: "20.0ppm".to_string(),
                 sialic_loss_count: 0,
                 hypothesis_class: "closed".to_string(),
+                matched_fraction: 0.5,
             });
         }
         RustGlycoSearchEngine::compute_q_values(&mut psms);

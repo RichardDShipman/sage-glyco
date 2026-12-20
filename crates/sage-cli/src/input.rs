@@ -227,6 +227,9 @@ pub struct GlycanOptions {
     /// Enable Workstream E sialic-acid loss hypotheses (composition - k*NeuAc, k=1,2)
     #[serde(default)]
     pub allow_sialic_loss: Option<bool>,
+    /// Allow truncated N-glycan stubs (`Hex < 3` or `HexNAc < 2`) in NLinked mode
+    #[serde(default)]
+    pub allow_truncated_n_core: Option<bool>,
 }
 
 impl Default for GlycanOptions {
@@ -244,6 +247,7 @@ impl Default for GlycanOptions {
             library: Some("mammalian_standard".to_string()),
             glycan_library: None,
             allow_sialic_loss: Some(false),
+            allow_truncated_n_core: Some(false),
         }
     }
 }
@@ -267,6 +271,7 @@ impl From<GlycanOptions> for sage_core::glycan::GlycanSearchParameters {
             library: value.library.unwrap_or(default.library),
             glycan_library: value.glycan_library.or(default.glycan_library),
             allow_sialic_loss: value.allow_sialic_loss.unwrap_or(default.allow_sialic_loss),
+            allow_truncated_n_core: value.allow_truncated_n_core.unwrap_or(default.allow_truncated_n_core),
         };
         if params.min_oxonium_intensity > 0.10 {
             log::warn!("glycan.min_oxonium_intensity is higher than recommended (0.01-0.05)");

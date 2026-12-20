@@ -182,6 +182,7 @@ pub fn search_spectrum_open_pass2(
                         fragment_tol_used: "open".to_string(),
                         sialic_loss_count: 0,
                         hypothesis_class: "open".to_string(),
+                        matched_fraction: 0.0,
                     });
                 }
             }
