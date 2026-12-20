@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::{GlycanComposition, GlycanMode, GlycanRole, GlycanSearchParameters, HUMAN_SERUM_HGI_TSV};
+use super::{GlycanComposition, GlycanMode, GlycanRole, GlycanSearchParameters, HUMAN_SERUM_TSV};
 
 /// Definition level for a glycan entry (never upgraded silently).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -502,9 +502,9 @@ pub fn resolve_library(
 
     // 2. Named preset
     let preset = raw_name.to_ascii_lowercase();
-    if preset == "human_serum" || preset == "human_serum_hgi" || preset == "human" {
+    if preset == "human_serum" || preset == "human" {
         let (entries, report) = parse_library_tsv_with_report(
-            HUMAN_SERUM_HGI_TSV,
+            HUMAN_SERUM_TSV,
             &preset,
             params.mode,
             include_entrapment,
@@ -768,9 +768,9 @@ mod tests {
     }
 
     #[test]
-    fn test_hgi_embedded_counts() {
+    fn test_human_serum_embedded_counts() {
         let (entries, report) =
-            parse_library_tsv_with_report(HUMAN_SERUM_HGI_TSV, "human_serum", GlycanMode::Both, true).unwrap();
+            parse_library_tsv_with_report(HUMAN_SERUM_TSV, "human_serum", GlycanMode::Both, true).unwrap();
         assert!(report.target_count > 200);
         assert_eq!(report.entrapment_count, 96);
         assert!(entries.iter().any(|e| e.composition.neugc > 0 && e.role == GlycanRole::Entrapment));

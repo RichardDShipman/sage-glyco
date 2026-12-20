@@ -853,7 +853,7 @@ impl Default for GlycanRole {
     }
 }
 
-pub const HUMAN_SERUM_HGI_TSV: &str = include_str!("../data/human_serum_hgi_glycans.tsv");
+pub const HUMAN_SERUM_TSV: &str = include_str!("../data/human_serum_glycans.tsv");
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GlycanPSMRecord {
@@ -2804,7 +2804,7 @@ mod tests {
     }
 
     #[test]
-    fn test_human_serum_hgi_preset_counts() {
+    fn test_human_serum_preset_counts() {
         let mut params = GlycanSearchParameters {
             library: "human_serum".to_string(),
             mode: GlycanMode::NLinked,
