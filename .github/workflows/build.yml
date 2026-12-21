@@ -1,4 +1,4 @@
-name: Build Sage Executables
+name: Build Sage-Glyco Executables
 
 on:
   release:
@@ -34,9 +34,10 @@ jobs:
         shell: bash
         run: |
           sage_version=${{ github.ref_name }}
-          staging="sage-$sage_version-${{ matrix.target }}"
+          staging="sage-glyco-$sage_version-${{ matrix.target }}"
           mkdir -p "$staging"
           cp {README.md,LICENSE} "$staging/"
+          cp "target/${{ matrix.target }}/release/sage-glyco" "$staging/"
           cp "target/${{ matrix.target }}/release/sage" "$staging/"
           tar czf "$staging.tar.gz" "$staging"
           echo "ASSET=$staging.tar.gz" >> $GITHUB_ENV
@@ -59,7 +60,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Get Cargo toolchain
         uses: actions-rs/toolchain@v1
@@ -76,10 +77,11 @@ jobs:
       - name: Build archive
         shell: bash
         run: |
-          sage_version=${{ github.ref_name }} 
-          staging="sage-$sage_version-${{ matrix.target }}"
+          sage_version=${{ github.ref_name }}
+          staging="sage-glyco-$sage_version-${{ matrix.target }}"
           mkdir -p "$staging"
-          cp {README.md,DOCS.md,LICENSE} "$staging/"
+          cp {README.md,LICENSE} "$staging/"
+          cp "target/${{ matrix.target }}/release/sage-glyco.exe" "$staging/"
           cp "target/${{ matrix.target }}/release/sage.exe" "$staging/"
           7z a "$staging.zip" "$staging"
           echo "ASSET=$staging.zip" >> $GITHUB_ENV
@@ -104,7 +106,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Get Cargo toolchain
         uses: actions-rs/toolchain@v1
@@ -122,10 +124,11 @@ jobs:
       - name: Build archive
         shell: bash
         run: |
-          sage_version=${{ github.ref_name }} 
-          staging="sage-$sage_version-${{ matrix.target }}"
+          sage_version=${{ github.ref_name }}
+          staging="sage-glyco-$sage_version-${{ matrix.target }}"
           mkdir -p "$staging"
           cp {README.md,LICENSE} "$staging/"
+          cp "target/${{ matrix.target }}/release/sage-glyco" "$staging/"
           cp "target/${{ matrix.target }}/release/sage" "$staging/"
           tar czf "$staging.tar.gz" "$staging"
           echo "ASSET=$staging.tar.gz" >> $GITHUB_ENV
@@ -133,6 +136,6 @@ jobs:
       - name: Upload to Release
         uses: ./.github/workflows/upload_artifacts
         with:
-          name: $${{ env.ASSET }}
+          name: ${{ env.ASSET }}
           token: ${{ secrets.GITHUB_TOKEN }}
           path: ${{ env.ASSET }}
