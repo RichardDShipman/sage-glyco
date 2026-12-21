@@ -94,6 +94,24 @@ Set `"mode": "o_linked"` (or `"both"`) to search Ser/Thr-linked mucin-type glyco
 
 Custom TSV files support both **minimal 1/2-column** (`composition` plus optional `decoy`/`entrapment` flag) and **8-column MIRAGE/GlyTouCan provenance** (`composition`, `glytoucan`, `definition_level`, `linkage_class`, `role`, `tier`, `species`, `source`) headers, with `#`/`%` comment lines ignored.
 
+**Example 1 — Minimal 1/2-Column Format (Byonic / FragPipe compatible):**
+```tsv
+# Custom N/O glycan list (comments starting with '#' or '%' are ignored)
+Hex(8)HexNAc(2)
+Hex(5)HexNAc(4)NeuAc(2)
+Hex(1)HexNAc(1)NeuAc(1)
+Hex(5)HexNAc(4)NeuAc(1)NeuGc(1)	entrapment
+```
+
+**Example 2 — Full 8-Column MIRAGE / GlyTouCan Provenance Format:**
+```tsv
+composition	glytoucan	definition_level	linkage_class	role	tier	species	source
+Hex(8)HexNAc(2)	G62765YT	composition	N	target	default	Homo sapiens	GNOme_GlyTouCan
+Hex(5)HexNAc(4)NeuAc(2)	G09427KT	composition	N	target	human_serum	Homo sapiens	GNOme_GlyTouCan
+Hex(1)HexNAc(1)NeuAc(1)	G43417JG	composition	O	target	human_serum	Homo sapiens	GNOme_GlyTouCan
+Hex(5)HexNAc(4)NeuAc(1)NeuGc(1)	G15517QG	composition	N	entrapment	human_serum	Non-human	GNOme_GlyTouCan
+```
+
 ---
 
 ## 5. Multi-File Sequential Execution
