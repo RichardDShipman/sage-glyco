@@ -182,13 +182,10 @@ impl Runner {
                 false => None,
             };
 
-        let db_params = self.parameters.database.clone();
-        // TODO: Don't generate decoys for fast searching
-        // * if `generate_decoys` is used, we should re-generate at the end
-        //  to ensure that picked-peptide conditions are used, otherwise,
-        //  if the user supplied decoys in the fasta file, then we should retain them
-        //
-        // db_params.generate_decoys = false;
+        let mut db_params = self.parameters.database.clone();
+        // Skip decoy generation during fast chunk prefiltering; regenerate picked-peptide
+        // decoys once on the surviving peptide set below while preserving FASTA-supplied decoys.
+        db_params.generate_decoys = false;
 
         let mut all_peptides: Vec<Peptide> = fasta
             .iter_chunks(self.parameters.database.prefilter_chunk_size)
@@ -266,6 +263,21 @@ impl Runner {
                 peptides
             })
             .collect();
+
+        if self.parameters.database.generate_decoys {
+            let target_seqs: std::collections::HashSet<std::sync::Arc<[u8]>> = all_peptides
+                .iter()
+                .filter(|p| !p.decoy)
+                .map(|p| p.sequence.clone())
+                .collect();
+            let mut decoys: Vec<Peptide> = all_peptides
+                .iter()
+                .filter(|p| !p.decoy)
+                .map(|p| p.reverse())
+                .filter(|d| !target_seqs.contains(&d.sequence))
+                .collect();
+            all_peptides.append(&mut decoys);
+        }
 
         Parameters::reorder_peptides(&mut all_peptides);
         all_peptides
@@ -1934,7 +1946,8 @@ impl Runner {
                                 base_int,
                                 prec.mz as f64,
                                 prec.charge.unwrap_or(2).max(1),
-                                2,
+                                prec.inverse_ion_mobility.map(|v| v as f64),
+                                prec.intensity.unwrap_or(0.0) as f64,
                                 &spec.id,
                                 fname,
                                 spec.scan_start_time,

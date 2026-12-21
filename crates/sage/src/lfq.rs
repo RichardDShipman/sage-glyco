@@ -686,7 +686,7 @@ impl Query<'_> {
         mobility: f32,
     ) -> impl Iterator<Item = &PrecursorRange> {
         self.mass_lookup(mass).filter(move |precursor| {
-            // TODO: replace this magic number with a patameter.
+            // `mobility_lo` / `mobility_hi` are derived from `LfqSettings::mobility_pct_tolerance`.
             (precursor.mobility_hi >= mobility) && (precursor.mobility_lo <= mobility)
         })
     }

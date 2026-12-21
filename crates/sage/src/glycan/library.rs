@@ -825,8 +825,8 @@ mod tests {
     #[test]
     fn test_hard_errors_on_malformed_libraries() {
         let dup = "composition\tglytoucan\tdefinition_level\tlinkage_class\trole\ttier\tspecies\tsource\n\
-                   Hex(5)HexNAc(2)\tG12345AB\tcomposition\tN\ttarget\thuman\tHomo sapiens\tHGI\n\
-                   HexNAc(2)Hex(5)\tG12345AB\tcomposition\tN\ttarget\thuman\tHomo sapiens\tHGI\n";
+                   Hex(5)HexNAc(2)\tG12345AB\tcomposition\tN\ttarget\thuman\tHomo sapiens\tGNOme\n\
+                   HexNAc(2)Hex(5)\tG12345AB\tcomposition\tN\ttarget\thuman\tHomo sapiens\tGNOme\n";
         assert!(matches!(
             parse_library_tsv_with_report(dup, "dup.tsv", GlycanMode::NLinked, true),
             Err(GlycanLibraryError::DuplicateComposition { .. })
@@ -846,14 +846,14 @@ mod tests {
         ));
 
         let bad_gtc = "composition\tglytoucan\tdefinition_level\tlinkage_class\trole\ttier\tspecies\tsource\n\
-                       Hex(5)HexNAc(2)\tBAD_ID\tcomposition\tN\ttarget\thuman\tHomo sapiens\tHGI\n";
+                       Hex(5)HexNAc(2)\tBAD_ID\tcomposition\tN\ttarget\thuman\tHomo sapiens\tGNOme\n";
         assert!(matches!(
             parse_library_tsv_with_report(bad_gtc, "gtc.tsv", GlycanMode::NLinked, true),
             Err(GlycanLibraryError::MalformedGlyTouCan { .. })
         ));
 
         let empty = "composition\tglytoucan\tdefinition_level\tlinkage_class\trole\ttier\tspecies\tsource\n\
-                     Hex(1)HexNAc(1)\t\tcomposition\tO\ttarget\thuman\tHomo sapiens\tHGI\n";
+                     Hex(1)HexNAc(1)\t\tcomposition\tO\ttarget\thuman\tHomo sapiens\tGNOme\n";
         assert!(matches!(
             parse_library_tsv_with_report(empty, "empty.tsv", GlycanMode::NLinked, true),
             Err(GlycanLibraryError::EmptyAfterFilter { .. })
